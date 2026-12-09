@@ -1,0 +1,52 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# recon lab: the engine on executables other than the game
+
+The lab measures the engine on code whose source we have, so that every change can be judged on more than one target.
+It fetches the open-source projects of `corpus.json` (pinned tarballs), compiles and links each into a DLL with a
+recipe's compiler, and writes a **pack**: the image and its functions' extents, nothing else. The engine runs on the pack
+in separate processes, exactly as `recon reconstruct` does for synthetic packs; sources, objects and the linker map stay
+with the lab and only label the report.
+
+Each function ends at one of four levels:
+
+| Level | Meaning |
+|---|---|
+| `BYTE_MATCHED` | the engine's C++ compiles to the target's bytes, passed by upstream's comparator |
+| `COMPILED` | C++ that agrees with the code in the engine's execution checks and compiles; bytes differ |
+| `SEMANTICALLY_VALID` | C++ that agrees in the execution checks but does not compile |
+| `NONE` | no C++; the reason code says which capability is missing |
+
+"With source" (the first three) is the number that matters for an arbitrary executable, whose compiler we may not
+have; `BYTE_MATCHED` is the stronger result possible when the compiler is known.
+
+## Set up (Windows)
+
+1. A checkout of upstream (`Mudcrab-Team/skyrim_decomp`) at a **short path** (for example `E:\sd`): the Windows SDK
+   unpacks files whose paths exceed 260 characters under a longer one, and `msiexec` fails with error 1304/1603.
+2. In it, `.\sr.cmd --json setup --accept-microsoft-license` after a person has read and accepted Microsoft's licence.
+   This installs the pinned MSVC 19.16.27054 toolset and SDK under `.local\contrib\msvc`. The game is not needed by the lab.
+3. A venv with the engine's dependencies (`iced-x86`, `capstone`, `z3-solver` at the versions of `requirements.lock`).
+
+## Run (from `engine/recon`)
+
+```sh
+python lab/lab.py build  --data D --upstream E:\sd                 # fetch, compile, link, write packs
+python lab/lab.py run    --data D --upstream E:\sd --jobs 3         # the engine on every function, blind
+python lab/lab.py report --data D                                   # report.md and report.json under D
+```
+
+`--project P` (repeatable) limits any command to some projects; `--max-bytes N` and `--sample N` limit `run`.
+`D` is a directory outside this repository; nothing the lab writes is committed.
+
+## Measurements
+
+All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the first three levels.
+
+| Engine | byte-matched | with source (functions) | with source (bytes) | `CALLEE_SIGNATURE_UNKNOWN` | `INDIRECT_CALL` |
+|---|---:|---:|---:|---:|---:|
+| as found (`b471e66`) | 436 (22.0%) | 34.2% | 5.8% | 767 | 340 |
+| + imports declared and called by name | 462 (23.3%) | 36.8% | 6.6% | 664 | 277 |
+| + `.pdata` extents, library functions recognised, signatures from decorated names | 468 (23.6%) | 37.9% | 7.1% | 615 | 283 |
+| + import thunks as functions, leaf tail-jump chains | **480 (24.2%)** | **41.1%** | **8.1%** | 495 | 285 |
+
+No function byte-matched by an earlier engine was lost at any step.

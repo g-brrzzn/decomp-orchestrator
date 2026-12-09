@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "about": "Open-source code compiled by the lab with a recipe's compiler; the engine gets only the linked image and function extents.",
+  "projects": [
+    {
+      "name": "zlib",
+      "language": "c",
+      "url": "https://codeload.github.com/madler/zlib/tar.gz/refs/tags/v1.3.1",
+      "sha256": "17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c",
+      "sources": ["adler32.c", "compress.c", "crc32.c", "deflate.c", "infback.c", "inffast.c", "inflate.c", "inftrees.c", "trees.c", "uncompr.c", "zutil.c"],
+      "include": ["."],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"]
+    },
+    {
+      "name": "lua",
+      "language": "c",
+      "url": "https://codeload.github.com/lua/lua/tar.gz/refs/tags/v5.4.6",
+      "sha256": "11c228cf9b9564d880b394f8069ad829d01e39756567f79c347a6b89fed44771",
+      "sources": ["lapi.c", "lcode.c", "lctype.c", "ldebug.c", "ldo.c", "ldump.c", "lfunc.c", "lgc.c", "llex.c", "lmem.c", "lobject.c", "lopcodes.c",
+                  "lparser.c", "lstate.c", "lstring.c", "ltable.c", "ltm.c", "lundump.c", "lvm.c", "lzio.c", "lauxlib.c", "lbaselib.c", "lcorolib.c",
+                  "ldblib.c", "liolib.c", "lmathlib.c", "loadlib.c", "loslib.c", "lstrlib.c", "ltablib.c", "lutf8lib.c", "linit.c"],
+      "include": ["."],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"]
+    },
+    {
+      "name": "tinyxml2",
+      "language": "c++",
+      "url": "https://codeload.github.com/leethomason/tinyxml2/tar.gz/refs/tags/10.0.0",
+      "sha256": "3bdf15128ba16686e69bce256cc468e76c7b94ff2c7f391cc5ec09e40bff3839",
+      "sources": ["tinyxml2.cpp"],
+      "include": ["."],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"]
+    },
+    {
+      "name": "box2d",
+      "language": "c++",
+      "url": "https://codeload.github.com/erincatto/box2d/tar.gz/refs/tags/v2.4.1",
+      "sha256": "d6b4650ff897ee1ead27cf77a5933ea197cbeef6705638dd181adc2e816b23c2",
+      "sources": ["src/collision/*.cpp", "src/common/*.cpp", "src/dynamics/*.cpp", "src/rope/*.cpp"],
+      "include": ["include", "src"],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"]
+    },
+    {
+      "name": "pugixml",
+      "language": "c++",
+      "url": "https://codeload.github.com/zeux/pugixml/tar.gz/refs/tags/v1.14",
+      "sha256": "610f98375424b5614754a6f34a491adbddaaec074e9044577d965160ec103d2e",
+      "sources": ["src/pugixml.cpp"],
+      "include": ["src"],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"]
+    }
+  ]
+}
