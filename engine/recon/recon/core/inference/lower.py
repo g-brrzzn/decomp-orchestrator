@@ -12,6 +12,7 @@ from dataclasses import replace
 from recon.core import sem
 from recon.core.analysis import graph
 from recon.core.inference.signature import FLOAT, INT, CalleeOf, Convention, NotReconstructed, Signature, Slot
+from recon.core.inference.sites import is_variadic
 from recon.core.ir import memory as mem
 from recon.core.ir import passes
 from recon.core.ir.build import drop_dead, simplify_phis, substitute
@@ -22,6 +23,16 @@ FLOATING_OPS = frozenset(k for k, (_n, rule) in sem.OPS.items() if rule in ("fsa
 #: operations whose low bits depend on the same low bits of their operands only
 LOW = frozenset({"add", "sub", "mul", "neg", "not", "and", "or", "xor"})
 ROUND = 40
+
+
+class Variadic(NotReconstructed):
+    """The function walks a variable argument list from position `fixed` on (VARIADIC): what it takes is its first `fixed`
+    parameters and whatever each call passes after them. `slots`: those fixed parameters, once `lower` knows them."""
+
+    def __init__(self, fixed: int) -> None:
+        super().__init__("VARIADIC")
+        self.fixed = fixed
+        self.slots: tuple[Slot, ...] = ()
 
 
 class _Edit:
@@ -101,6 +112,17 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
             raise NotReconstructed("CALLEE_SIGNATURE_UNKNOWN" if isinstance(target, Const) else "INDIRECT_CALL")
         return s
 
+    seen: dict = {}
+
+    def per_site(o: Op, s: Signature) -> Signature:
+        """A call of a variadic function: what this call passes (`sites.variadic_site`)."""
+        if "own" not in seen:
+            from recon.core.inference.sites import caller_set
+            seen["d"] = {v: x for v, (_b, x) in fn.defining().items()}
+            seen["own"] = caller_set(fn, conv, seen["d"])
+        from recon.core.inference.sites import variadic_site
+        return variadic_site(fn, conv, o, s, seen["d"], seen["own"])
+
     def arguments(s: Signature, names, args, ops: list[Op], at) -> list[Arg]:
         have = dict(zip(names, args))
         out = []
@@ -122,6 +144,9 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                 ops.append(o)
                 continue
             s = signature(o.args[0])
+            variadic = is_variadic(s)
+            if variadic:
+                s = per_site(o, s)
             args = arguments(s, o.attr("args"), o.args[1:], ops, o.at)
             back: dict[str, int] = dict(zip(o.attr("defs") or (), o.defs))  # type: ignore[call-overload]
             defs: tuple[int, ...] = ()
@@ -142,7 +167,10 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                     del back[n]
             after += [Op("undef", (v,), (), (), (), o.at) for _n, v in sorted(back.items())]
             # a call through a value keeps where it is: its signature is the site's (`indirect_signatures`), named by it
-            site = () if isinstance(o.args[0], Const) else (("site", ("site", o.at)),)
+            # and so does a call of a variadic function, whose signature is this call's
+            site = () if isinstance(o.args[0], Const) and not variadic else (("site", ("site", o.at)),)
+            if variadic:
+                site += (("variadic", s),)
             ops.append(Op("call", defs, (o.args[0], *args), tuple(x for x in o.attrs if x[0] in ("state",)) + site, o.mem, o.at))
             ops += after
         t = b.term
@@ -154,6 +182,9 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                 value = [] if result is None else [e.low(dict(zip(t.attr("results"), t.args))[conv.result(result.kind)], result.width, ops, t.at)]  # type: ignore[call-overload]
             else:
                 s = signature(t.args[0])
+                variadic = is_variadic(s)
+                if variadic:
+                    s = per_site(t, s)          # type: ignore[arg-type]
                 args = arguments(s, t.attr("args"), t.args[1:], ops, t.at)
                 value = []
                 defs = ()
@@ -165,7 +196,8 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                     defs = (r,)
                     if result is not None:
                         value = [r]
-                ops.append(Op("call", defs, (t.args[0], *args), (("tail", True),), t.mem, t.at))
+                more = (("site", ("site", t.at)), ("variadic", s)) if variadic else ()
+                ops.append(Op("call", defs, (t.args[0], *args), (("tail", True), *more), t.mem, t.at))
                 if value:
                     value = [e.low(value[0], result.width, ops, t.at)]  # type: ignore[union-attr]
             t = Term("return", tuple(value), (), (), (), t.at)
@@ -374,12 +406,14 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
                 if isinstance(a, int):
                     uses.setdefault(a, []).append(x)
     home: set[int] = set()
+    root: dict[int, int] = {}                    # a home-space address -> the offset of the home slot it was taken of
     stack: dict[int, Slot] = {}
     for _b, o in fn.ops():
         if o.kind == FRAME:
             off = int(o.attr("off"))  # type: ignore[call-overload]
             if abi.word <= off < first:
                 home.add(o.defs[0])
+                root[o.defs[0]] = off
             elif off >= first:
                 _fixed_places_only(o.defs[0], uses)
         elif o.kind in ("load", "store") and o.args:
@@ -414,6 +448,7 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
                 if isinstance(x, Op) and (x.kind == "add" and any(isinstance(a, Const) for a in x.args) or x.kind == "sub" and isinstance(x.args[1], Const) and x.args[0] == v):
                     if x.defs[0] not in home:
                         home.add(x.defs[0])
+                        root[x.defs[0]] = root[v]
                         work.append(x.defs[0])
                     continue
                 at = mem.resolve(v, d.get, params)
@@ -421,9 +456,11 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
                     raise NotReconstructed("VARIADIC")
                 if spilled is None:
                     spilled = _spilled(fn, conv, abi, d, params)
-                k = max(0, -(-(at[1] - abi.word) // abi.word))
+                # the slot the list starts at is the one whose address was taken (`va_start`), not where a walk of it has
+                # moved that address to since (a loop of `va_arg` steps it back a word before its first read)
+                k = max(0, -(-(root[v] - abi.word) // abi.word))
                 if all(j in spilled for j in range(k, len(conv.slots))):
-                    raise NotReconstructed("VARIADIC")
+                    raise Variadic(k)
     top = max(stack, default=len(conv.slots) - 1)
     return tuple(stack.get(k, Slot(INT, 64)) for k in range(len(conv.slots), top + 1))
 
@@ -466,7 +503,11 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
     if any(o.kind == "undef" and not (o.defs[0] in env) for _b, o in fn.ops()):
         raise NotReconstructed("READS_A_LOCATION_NOBODY_SET")
     if signature_only:
-        stack = _frame_for_signature(fn, conv, abi)
+        try:
+            stack = _frame_for_signature(fn, conv, abi)
+        except Variadic as e:
+            e.slots = (*slots, *(Slot(INT, 64) for _k in range(len(slots), e.fixed)))[:e.fixed]
+            raise
         if stack:
             slots = (*slots, *(Slot(INT, 64) for _k in range(len(slots), len(conv.slots))), *stack)
         return fn, slots
@@ -478,4 +519,4 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
     return fn, slots
 
 
-__all__ = ["expose", "lower", "narrow", "parameters"]
+__all__ = ["Variadic", "expose", "lower", "narrow", "parameters"]

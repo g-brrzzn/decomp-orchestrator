@@ -70,6 +70,20 @@ make it `lab.py why`). Expected work, in order of what the ranking shows:
 2. Callees blocked by the steps above (indirect calls, stack arguments) become known when those land; re-measure.
 3. Callees whose result use is ambiguous: take the reading their callers agree on (already partly there, D-069).
 
+Done (G3): `lab.py why` follows each `CALLEE_SIGNATURE_UNKNOWN` down the chain of callees to the one that blocks it.
+What it showed and what landed:
+
+- Imports C++ overloads (`strchr`, `strstr`, `memchr`): their type is read from the compiler in C mode (warning C4113
+  names it), so the headers still say it. `assert.h`, `eh.h` and the exception headers joined the probed groups.
+- Variadic functions, imported and the image's own (a home slot's address taken as `va_start` does): the signature is
+  the fixed parameters, marked variadic; each call passes what its site sets after them and is written against `...`.
+  A call with variadic arguments on the stack is refused (`LOCAL_IN_MEMORY`), never written short.
+- A tail jump through a value with arguments of its own gives the function a signature (result none).
+
+Measured: 490 → 500 byte-matched, 9.4% → 10.8% of bytes with source, none lost. What still blocks the cascade is mostly
+in Lua and waits on G5: switch jump tables (`UNRESOLVED_JUMP`, and switch leaves the leaf rule refuses,
+`NOT_A_FUNCTION_OF_THE_PACK`) and `setjmp`, which returns twice.
+
 ### G4. Locals in memory (12% of bytes)
 
 Stack arrays, structures and address-taken scalars: a frame region becomes a local of a recovered type (array of the

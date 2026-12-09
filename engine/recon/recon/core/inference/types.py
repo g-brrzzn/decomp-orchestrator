@@ -367,15 +367,20 @@ class Types:
                 self.unify(v, self.of(o.args[1]))
         elif k == "call":
             target = o.args[0]
-            key = target.value if isinstance(target, Const) else o.attr("site")
+            key = o.attr("site") or target.value  # type: ignore[union-attr]
             s = self.callees[key]
+            fixed = self.callees.get(target.value) if isinstance(target, Const) and key != target.value else None
             for j, (a, slot) in enumerate(zip(o.args[1:], s.params)):
                 v = self.slot(key, j, slot)
+                if fixed is not None and j < len(fixed.params):
+                    self.unify(v, self.slot(target.value, j, fixed.params[j]))  # a variadic callee's fixed parameter
                 if isinstance(a, int):
                     self.unify(v, self.of(a))
             if o.defs:
                 assert s.result is not None
                 self.unify(self.slot(key, -1, s.result), self.of(o.defs[0]))
+                if fixed is not None and fixed.result is not None:
+                    self.unify(self.slot(key, -1, s.result), self.slot(target.value, -1, fixed.result))
         elif k in ("fadd", "fsub", "fmul", "fdiv", "fsqrt", "fcvt", "fround_near", "fround_zero", "fround_down", "fround_up", "frcp_approx", "frsqrt_approx"):
             floats(*o.args, *o.defs)
         elif k in ("flt", "fle", "feq", "funo"):

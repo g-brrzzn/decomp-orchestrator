@@ -4,10 +4,16 @@
 An imported function is known by its name only. Its declaration is in the headers of the toolchain and the SDK the build
 compiles against, and the compiler is what reads them: one translation unit includes the headers and, for each name the
 headers declare, has the compiler encode the function's type (each parameter's and the result's kind and width) into a
-constant of the object, which is read back. Nothing is written by hand about any function: a name no header declares, an
-overloaded one, a variadic one, or one that takes or returns an aggregate by value has no signature here, and stays unknown.
+constant of the object, which is read back. Nothing is written by hand about any function: a name no header declares, or
+one that takes or returns an aggregate by value has no signature here, and stays unknown; a variadic one has its fixed
+parameters, marked so (`sites.VARIADIC`), and each call's own arguments after them come from its site.
 
 The headers come in groups that each compile on their own; a name is looked up in the first group that declares it.
+
+A name C++ overloads (`strchr`, which C++ also declares for a pointer to non-const) has no one type to ask for, but the
+imported function is the one with C linkage. The compiler, compiling the same headers as C, names that function's type
+in the warning it gives where the function initializes a pointer of another type; that text is a type the C++ probe then
+encodes as for any other name. Again the compiler reads the headers; the text it writes is only handed back to it.
 """
 from __future__ import annotations
 
@@ -17,12 +23,14 @@ from pathlib import Path
 from recon.adapters.x64_msvc import coff
 from recon.adapters.x64_msvc.cl import CompilerFailed, Toolchain, diagnostics
 from recon.core.inference.signature import FLOAT, INT, Signature, Slot
+from recon.core.inference.sites import VARIADIC
 
 #: the header groups, in order; each is compiled on its own
 GROUPS: tuple[tuple[str, ...], ...] = (
     ("windows.h", "stdlib.h", "stdio.h", "string.h", "wchar.h", "math.h", "time.h", "locale.h", "signal.h", "setjmp.h",
      "malloc.h", "errno.h", "ctype.h", "wctype.h", "process.h", "io.h", "direct.h", "fcntl.h", "sys/stat.h", "conio.h",
-     "float.h", "mbstring.h", "search.h", "corecrt_startup.h"),
+     "float.h", "mbstring.h", "search.h", "corecrt_startup.h", "assert.h", "eh.h"),
+    ("vcruntime_exception.h", "exception", "new"),
     ("winsock2.h", "ws2tcpip.h", "windows.h"),
     ("windows.h", "shlobj.h", "shellapi.h", "shlwapi.h"),
     ("windows.h", "dbghelp.h", "psapi.h", "tlhelp32.h"),
@@ -68,13 +76,41 @@ template<class R, class... A> struct E<R(A..., ...) noexcept> { static constexpr
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
-def probe_text(headers: tuple[str, ...], names: list[str]) -> tuple[str, int]:
-    """The translation unit, and the line of its first name (one name per line after it)."""
+def probe_text(headers: tuple[str, ...], names: list[str], types: dict[str, str] | None = None) -> tuple[str, int]:
+    """The translation unit, and the line of its first name (one name per line after it). `types`: a name's function type
+    as text, where it is not asked of the name itself."""
     head = "".join(f"#include <{h}>\n" for h in headers) + PRELUDE % {"size": SIZE}
     first = head.count("\n") + 1
-    body = "".join(f"__if_exists(::{n}) {{ extern \"C\" constexpr recon_probe::Out recon_import_{k} = recon_probe::E<decltype(::{n})>::get(); }}\n"
+    of = lambda n: types[n] if types and n in types else f"decltype(::{n})"  # noqa: E731
+    body = "".join(f"__if_exists(::{n}) {{ extern \"C\" constexpr recon_probe::Out recon_import_{k} = recon_probe::E<{of(n)}>::get(); }}\n"
                    for k, n in enumerate(names))
     return head + body, first
+
+
+C_FLAGS = ["/nologo", "/c", "/TC", "/W4", "/DNOMINMAX"]
+#: the warning that names a function's type where it initializes a pointer to a function of another
+C_TYPE = re.compile(r"\((\d+)\): warning C4113: '([^']+)' differs in parameter lists from")
+CALLING = re.compile(r"\((__cdecl|__stdcall) \*\)")
+
+
+def c_types(tool: Toolchain, work: Path, headers: tuple[str, ...], names: list[str]) -> dict[str, str]:
+    """The function type the headers, compiled as C, give each name, as C++ type text (`char * __cdecl(const char *,int)`).
+    A name C does not declare, or whose type text is not one plain function type, has none."""
+    work.mkdir(parents=True, exist_ok=True)
+    head = "".join(f"#include <{h}>\n" for h in headers) + "struct recon_t { int x; };\n"
+    first = head.count("\n") + 1
+    text = head + "".join(f"void (*recon_{k})(struct recon_t) = {n};\n" for k, n in enumerate(names))
+    (work / "ctypes.c").write_bytes(text.encode("ascii"))
+    try:
+        _code, out = tool.run("cl", [*C_FLAGS, "ctypes.c"], work)
+    except CompilerFailed:
+        return {}
+    got: dict[str, str] = {}
+    for line, t in C_TYPE.findall(out):
+        k = int(line) - first
+        if 0 <= k < len(names) and len(CALLING.findall(t)) == 1:
+            got[names[k]] = CALLING.sub(r"\1", t)
+    return got
 
 
 def _slot(kind: int, width: int) -> Slot | None | bool:
@@ -90,7 +126,7 @@ def _slot(kind: int, width: int) -> Slot | None | bool:
 
 def decode(v: bytes) -> Signature | None:
     """The signature an encoding says, or None when the name is no plain function the convention passes in registers."""
-    if len(v) < 5 or v[0] != 1 or v[1]:
+    if len(v) < 5 or v[0] != 1:
         return None
     n = v[2]
     if 5 + 2 * n > len(v):
@@ -99,15 +135,16 @@ def decode(v: bytes) -> Signature | None:
     params = [_slot(v[5 + 2 * k], v[6 + 2 * k]) for k in range(n)]
     if result is False or any(p is None or p is False for p in params):
         return None
-    return Signature(tuple(params), result, (("declared", "import"),))  # type: ignore[arg-type]
+    # a variadic function's are its fixed parameters; what one call passes after them its site says (`variadic_site`)
+    return Signature(tuple(params), result, (("declared", "import"), *((VARIADIC,) if v[1] else ())))  # type: ignore[arg-type]
 
 
-def _compile(tool: Toolchain, work: Path, headers: tuple[str, ...], names: list[str]) -> dict[str, Signature]:
+def _compile(tool: Toolchain, work: Path, headers: tuple[str, ...], names: list[str], types: dict[str, str] | None = None) -> dict[str, Signature]:
     """What one group of headers declares of `names`; names the compiler rejects are left out, one by one."""
     work.mkdir(parents=True, exist_ok=True)
     left = list(names)
     while left:
-        text, first = probe_text(headers, left)
+        text, first = probe_text(headers, left, types)
         src, obj = work / "imports.cpp", work / "imports.obj"
         obj.unlink(missing_ok=True)
         src.write_bytes(text.encode("ascii"))
@@ -142,7 +179,15 @@ def import_signatures(tool: Toolchain, work: Path, names: list[str]) -> dict[str
         if not left:
             break
         found.update(_compile(tool, work / f"group{k}", headers, left))
+    # what C++ overloads, from the type C gives the function with C linkage
+    for k, headers in enumerate(GROUPS):
+        left = [n for n in want if n not in found]
+        if not left:
+            break
+        types = c_types(tool, work / f"c{k}", headers, left)
+        if types:
+            found.update(_compile(tool, work / f"group{k}", headers, sorted(types), types))
     return found
 
 
-__all__ = ["FLAGS", "GROUPS", "decode", "import_signatures", "probe_text"]
+__all__ = ["C_FLAGS", "FLAGS", "GROUPS", "c_types", "decode", "import_signatures", "probe_text"]

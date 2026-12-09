@@ -201,21 +201,9 @@ def cmd_reconstruct(args) -> int:
         if pack.image.sha256 == pinned:
             raise ValueError("this command is for synthetic images; its output is not private")
         tool = cl.discover(args.checkout, rec["compiler"]["binary_sha256"], args.toolset)
-        if args.checkout:
-            # What the image imports and what the platform's headers declare of it (D-052), as for the game's packs:
-            # without it every call through the import address table is an indirect call nothing names.
-            from recon.adapters.skyrim.solve import with_imports
-            pack = with_imports(pack, Path(args.checkout))
         wanted = sorted(int(x, 0) for x in args.function) or sorted(pack.size)
-        # Functions the pack does not list but the image says it has (D-049 and `discover`): its exception directory, its
-        # import thunks, and the leaves calls, addresses and exports lead to, so callees outside the list are known too.
-        from recon.adapters.skyrim.discover import functions_of
-        functions_of(pack)
-        if args.checkout:
-            # Library functions the image carries (operator new and delete, runtime support), recognised by their code
-            # against the toolchain's static libraries; their signatures come from their decorated names.
-            from recon.adapters.skyrim.library import with_library
-            pack = with_library(pack, tool, Path(args.checkout) / ".local/orchestrator/recon/library")
+        from recon.adapters.skyrim.discover import prepared
+        pack = prepared(pack, Path(args.checkout) if args.checkout else None, tool)
         if any(r not in pack.size for r in wanted):
             raise ValueError("not a function of the pack")
     except (OSError, ValueError, KeyError, cl.ToolchainUnavailable) as e:

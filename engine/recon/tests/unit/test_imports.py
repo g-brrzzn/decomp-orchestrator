@@ -10,6 +10,7 @@ import pytest
 from recon.adapters.x64_msvc.headers import decode, import_signatures, probe_text
 from recon.adapters.x64_msvc.imports import Import, iat_range, import_slots
 from recon.core.inference.signature import FLOAT, INT, Slot
+from recon.core.inference.sites import is_variadic
 
 
 def image() -> bytes:
@@ -57,13 +58,17 @@ def test_an_encoding_says_the_signature_the_declaration_gives():
 
 @pytest.mark.parametrize("v", [
     enc(0),                                  # no function: a variable or a type
-    enc(1, 1, 1, 0, 0, 1, 64),               # variadic
     enc(1, 0, 1, 0, 0, 3, 96),               # an aggregate by value
     enc(1, 0, 0, 3, 128),                    # an aggregate result
     enc(1, 0, 1, 1, 64, 0, 0),               # a void parameter cannot be
 ])
 def test_what_the_convention_does_not_pass_in_registers_has_no_signature(v):
     assert decode(v) is None
+
+
+def test_a_variadic_function_has_its_fixed_parameters_marked_variadic():
+    s = decode(enc(1, 1, 1, 0, 0, 1, 64))                       # void f(T*, ...)
+    assert s is not None and s.params == (Slot(INT, 64),) and s.result is None and is_variadic(s)
 
 
 def test_each_name_has_its_own_line_after_the_headers():
@@ -81,7 +86,8 @@ def test_the_platform_headers_declare_what_the_compiler_says(toolchain, tmp_path
     got = import_signatures(toolchain.tool, tmp_path, ["HeapAlloc", "sqrtf", "printf", "NoSuchFunctionAnywhere", "??0decorated"])
     assert got["HeapAlloc"].params == (Slot(INT, 64), Slot(INT, 32), Slot(INT, 64)) and got["HeapAlloc"].result == Slot(INT, 64)
     assert got["sqrtf"].params == (Slot(FLOAT, 32),) and got["sqrtf"].result == Slot(FLOAT, 32)
-    assert "printf" not in got and "NoSuchFunctionAnywhere" not in got and "??0decorated" not in got   # variadic, undeclared, no identifier
+    assert is_variadic(got["printf"]) and got["printf"].params == (Slot(INT, 64),) and got["printf"].result == Slot(INT, 32)
+    assert "NoSuchFunctionAnywhere" not in got and "??0decorated" not in got   # undeclared, no identifier
 
 
 def test_a_name_at_the_very_end_of_what_can_be_read_is_read():

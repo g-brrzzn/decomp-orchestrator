@@ -307,7 +307,23 @@ def write_atomically(path: Path, text: str) -> None:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    replace_shared(tmp, path)
+
+
+def replace_shared(tmp: Path, path: Path) -> None:
+    """`os.replace`, where processes running at once may write the same file: Windows refuses to replace a file another
+    process has open. The files written this way are named by what they hold, so when it stays refused and the file is
+    there, it already holds the same thing and the new copy is dropped."""
+    for k in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if k == 19 and path.is_file():
+                tmp.unlink(missing_ok=True)
+                return
+            time.sleep(0.05 * (k + 1))
+    raise PermissionError(f"cannot replace {path}")
 
 
 class Context:

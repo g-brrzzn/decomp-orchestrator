@@ -179,7 +179,7 @@ def really_used(fn: Fn, own: Callable[[Arg, str], bool]) -> set[int]:
     return out
 
 
-def indirect_signatures(fn: Fn, conv: Convention) -> dict[int, Signature]:
+def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[int, Signature]:
     """For each value a call jumps through (a virtual call, a function pointer), what the call site shows of its signature:
     arguments up to the last location the caller sets with a value of its own (one it merely passes on below that counts
     too), and a result where the caller reads one. For the signature of the function that makes the call; the call itself
@@ -187,7 +187,11 @@ def indirect_signatures(fn: Fn, conv: Convention) -> dict[int, Signature]:
 
     A tail jump through a value shows nothing: what it passes on is whatever the function was given, and its result is the
     function's own, which no use at the site reads. It has no reading here, so that the function's signature stays unknown
-    rather than being read as taking nothing and returning nothing (D-051)."""
+    rather than being read as taking nothing and returning nothing (D-051).
+
+    With `tails`, a tail jump through a value that passes arguments the function set of its own (a callback it hands its
+    last work to, `return g->warnf(g->ud, msg, 1)`) does have a reading: those arguments, and no result of its own, the
+    function's being the callee's. Only for the signature of the function that makes it: the jump itself is not written."""
     d = {v: o for v, (_b, o) in fn.defining().items()}
     own = caller_set(fn, conv, d)
     used = really_used(fn, own)
@@ -198,7 +202,7 @@ def indirect_signatures(fn: Fn, conv: Convention) -> dict[int, Signature]:
     out: dict[int, Signature] = {}
     for b in fn.blocks:
         for o in (*b.ops, b.term):
-            if o.kind != "call" or not o.args or not isinstance(o.args[0], int) or o.args[0] in out:
+            if o.kind not in ("call", *(("tail",) if tails else ())) or not o.args or not isinstance(o.args[0], int) or o.args[0] in out:
                 continue
             have = dict(zip(o.attr("args") or (), o.args[1:]))  # type: ignore[call-overload]
             # a location that holds the pointer called through is where the compiler kept it, not an argument
@@ -212,8 +216,10 @@ def indirect_signatures(fn: Fn, conv: Convention) -> dict[int, Signature]:
                     slots.append(_float_slot(width(have[f_loc])))
                 else:
                     slots.append(Slot(INT, 64))      # passed on from the caller's own entry
+            if o.kind == "tail" and last < 0:
+                continue                             # passes on only what it was given: no reading (above)
             result = None
-            back = dict(zip(o.attr("defs") or (), o.defs))  # type: ignore[call-overload]
+            back = dict(zip(o.attr("defs") or (), o.defs)) if o.kind == "call" else {}  # type: ignore[call-overload]
             if conv.result_float in back and back[conv.result_float] in used:
                 result = _float_slot(fn.width(back[conv.result_float]))
             elif conv.result_int in back and back[conv.result_int] in used:
@@ -222,4 +228,39 @@ def indirect_signatures(fn: Fn, conv: Convention) -> dict[int, Signature]:
     return out
 
 
-__all__ = ["call_sites", "caller_set", "computed_width", "direct_callees", "held_target", "indirect_signatures", "really_used"]
+
+
+#: the evidence a declaration of a variadic function carries: its parameters are the fixed ones
+VARIADIC = ("variadic", "declared")
+
+
+def is_variadic(s: Signature | None) -> bool:
+    return s is not None and VARIADIC in s.evidence
+
+
+def variadic_site(fn: Fn, conv: Convention, o: Op, s: Signature, d: dict, own: Callable[[Arg, str], bool]) -> Signature:
+    """What one call of a variadic function passes: its fixed parameters, then each later argument location the caller sets
+    with a value of its own, up to the last. The convention passes every variadic argument in its integer location (a
+    floating one in both), so an argument is where the integer location is set; it is floating where the floating location
+    is set too and the integer one holds its bits. Arguments on the stack are not read here: a call that has them keeps a
+    store to its outgoing area in the frame, which leaves the function in memory (LOCAL_IN_MEMORY), never silently short."""
+    have = dict(zip(o.attr("args") or (), o.args[1:]))  # type: ignore[call-overload]
+    n = len(s.params)
+    last = max((k for k, (i_loc, _f) in enumerate(conv.slots) if k >= n and i_loc in have and own(have[i_loc], i_loc)), default=n - 1)
+    slots = list(s.params)
+    for k in range(n, last + 1):
+        i_loc, f_loc = conv.slots[k]
+        v = have.get(i_loc)
+        if v is None or not own(v, i_loc):
+            slots.append(Slot(INT, 64))
+            continue
+        f = have.get(f_loc)
+        x = d.get(v)
+        if f is not None and own(f, f_loc) and isinstance(x, Op) and f in x.args:
+            slots.append(Slot(sg.FLOAT, 64))
+        else:
+            slots.append(_int_slot(computed_width(fn, d, v)))
+    return Signature(tuple(slots), s.result, (*s.evidence, ("variadic", "SITE")))
+
+__all__ = ["VARIADIC", "call_sites", "caller_set", "computed_width", "direct_callees", "held_target", "indirect_signatures", "is_variadic",
+           "really_used", "variadic_site"]

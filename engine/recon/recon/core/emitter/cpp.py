@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from recon.core.inference import types as ty
+from recon.core.inference.sites import is_variadic
 from recon.core.inference.signature import NotReconstructed
 from recon.core.structuring import ast as A
 
@@ -318,7 +319,8 @@ class Emitter:
             r = ty.VOID if s.result is None else self.t.ctype(self.t.slot(at, -1, s.result))
             roots += [r, *ps]
             link = 'extern "C" __declspec(dllimport) ' if self.imported(at) else ""
-            decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))});")
+            more = [", ..." if ps else "..."] if is_variadic(s) else []
+            decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))}{''.join(more)});")
         for at, (name, t) in sorted(self.globals.items()):
             roots.append(t)
             decls.append(f"extern {'thread_local ' if self.thread_local(at) else ''}{type_name(t)} {name};")

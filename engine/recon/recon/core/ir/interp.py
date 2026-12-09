@@ -153,6 +153,7 @@ def run(fn: Fn, w: World, steps: int = 20000) -> Exit | None:
         elif t.kind == "return":
             return Exit("return", None, tuple(zip((*t.attr("results"), *t.attr("preserved")), map(val, t.args))))  # type: ignore[misc]
         elif t.kind == "tail":
+            w.site = t.at
             return Exit("tail", must(t.args[0]), tuple(zip((*t.attr("args"), *t.attr("preserved")), map(val, t.args[1:]))))  # type: ignore[misc]
         else:
             return Exit("unreachable")

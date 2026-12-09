@@ -17,7 +17,7 @@ from recon.core.analysis.dataflow import Abi
 from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference.signature import INT, Convention, NotReconstructed, Signature, Slot
-from recon.core.inference.sites import call_sites, direct_callees, indirect_signatures
+from recon.core.inference.sites import VARIADIC, call_sites, direct_callees, indirect_signatures
 from recon.core.ir.model import Arg, Const, Fn, Op
 from recon.core.knowledge import MISSING, wait_for
 
@@ -476,7 +476,7 @@ class Program:
         a declared function (an import) by that declaration; one read from read-only memory that holds a function's address
         by that function's signature (D-073); any other call through a value by what the site shows.
         Every reading of `fn`'s own code goes through this one resolver, so they agree on what its results are."""
-        through = indirect_signatures(fn, self.conv)
+        through = indirect_signatures(fn, self.conv, tails=True)
         imported: dict[int, Signature] = {}
         for v, (_b, o) in fn.defining().items():
             if isinstance(o, Op) and o.kind == "load" and o.args and isinstance(o.args[0], Const):
@@ -512,7 +512,11 @@ class Program:
             if k >= len(results):
                 raise NotReconstructed("RESULT_READING_ABSENT")
             result, why = results[k]
-            _low, slots = lw.lower(fn, self.conv, self.abi, resolve, result, signature_only=True)
+            try:
+                _low, slots = lw.lower(fn, self.conv, self.abi, resolve, result, signature_only=True)
+            except lw.Variadic as e:
+                # its fixed parameters; each call's further arguments come from that call's site (`variadic_site`)
+                return Signature(e.slots, result, (("result", why.value), VARIADIC))
         finally:
             self._inferring -= 1
         return Signature(slots, result, (("result", why.value),) + ((("indirect-calls", "SITE"),) if through else ()))

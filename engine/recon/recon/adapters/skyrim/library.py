@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 from recon.adapters.skyrim.pack import Pack
+from recon.adapters.skyrim.solve import replace_shared
 from recon.adapters.x64_msvc import decorated, libsig
 from recon.adapters.x64_msvc.cl import Toolchain
 from recon.core import knowledge as kn
@@ -72,7 +73,7 @@ def with_library(pack: Pack, tool: Toolchain, data: Path) -> Pack:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps({str(k): v for k, v in found.items()}, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        replace_shared(tmp, path)
     for rva, name in found.items():
         sig = decorated.signature(name)
         if sig is not None and rva not in pack.declarations:

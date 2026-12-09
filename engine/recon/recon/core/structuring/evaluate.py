@@ -380,7 +380,6 @@ def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees:
         return ("out",), w
     vs = dict(x.values)
     if x.kind == "tail":
-        world.site = None                        # a tail exit is no call through a value (those are not written)
         try:
             v, s = values(x.target, vs)
         except OutOfSteps:

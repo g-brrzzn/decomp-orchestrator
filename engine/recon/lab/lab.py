@@ -325,6 +325,67 @@ def report(names: list[str] | None, data: Path, stripped: bool = False) -> dict:
     return rep
 
 
+def why(names: list[str] | None, data: Path, upstream: Path) -> None:
+    """Why callees have no signature, down to the root: for every function of the last run (stripped) that stops at
+    CALLEE_SIGNATURE_UNKNOWN, the callees without one are followed through those that stop the same way, to the reasons
+    that stop the chain. Each root reason counts once per blocked function, with its bytes."""
+    sys.path.insert(0, str(ENGINE))
+    from recon.adapters.skyrim.discover import prepared
+    from recon.adapters.skyrim.pack import Pack
+    from recon.adapters.x64_msvc import cl
+    from recon.adapters.x64_msvc import validate as v
+    from recon.core.inference.signature import NotReconstructed
+    from recon.core.inference.sites import direct_callees
+
+    roots: Counter = Counter()
+    roots_b: Counter = Counter()
+    ex: dict[str, list[str]] = defaultdict(list)
+    tool = cl.discover(str(upstream))
+    for p in projects(names):
+        latest = data / "runs-stripped" / p["name"] / "latest.txt"
+        if not latest.is_file():
+            continue
+        rows = json.loads((latest.parent / latest.read_text().strip() / "rows.json").read_text())
+        truth = {int(k, 16): t for k, t in json.loads((data / "packs" / f"{p['name']}.truth.json").read_text()).items()}
+        pack = prepared(Pack.load(data / "stripped" / p["name"] / "pack.json", upstream, v.load_validated()), upstream, tool)
+        prog = pack.program()
+        base = pack.image.image_base
+        say(f"[{p['name']}] following {sum(r['reason'] == 'CALLEE_SIGNATURE_UNKNOWN' for r in rows)} functions")
+
+        def callees(at: int) -> list[int]:
+            try:
+                return [c for c in direct_callees(prog.normal(at)) if c != at]
+            except NotReconstructed:
+                return []
+
+        for r in rows:
+            if r["reason"] != "CALLEE_SIGNATURE_UNKNOWN":
+                continue
+            found: set[str] = set()
+            seen = set()
+            todo = [base + int(r["rva"], 16)]
+            while todo:
+                at = todo.pop()
+                for c in callees(at):
+                    if c in seen or prog.signature(c) is not None:
+                        continue
+                    seen.add(c)
+                    code = prog.why_unknown(c) or ("NOT_A_FUNCTION" if pack.extent(c - base) is None else "UNKNOWN")
+                    if code == "CALLEE_SIGNATURE_UNKNOWN":
+                        todo.append(c)
+                        continue
+                    found.add(code)
+                    if len(ex[code]) < 6:
+                        ex[code].append(f"{p['name']}:" + truth.get(c - base, {}).get("name", hex(c - base))[:40])
+            for code in found or {"(none found)"}:
+                roots[code] += 1
+                roots_b[code] += r.get("size") or 0
+    lines = ["| root reason | blocked functions | their bytes | callees, e.g. |", "|---|---:|---:|---|"]
+    lines += [f"| {k} | {n} | {roots_b[k]} | {', '.join(ex.get(k, []))} |" for k, n in roots.most_common(25)]
+    (data / "why.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+
+
 def markdown(rep: dict) -> str:
     def row(name, t):
         f = t["functions"] or 1
@@ -345,7 +406,7 @@ def markdown(rep: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=("build", "run", "report", "all"))
+    ap.add_argument("command", choices=("build", "run", "report", "all", "why"))
     ap.add_argument("--data", required=True, type=Path)
     ap.add_argument("--upstream", type=Path)
     ap.add_argument("--project", action="append")
@@ -365,6 +426,8 @@ def main() -> int:
     if a.command in ("run", "all"):
         for p in projects(a.project):
             run(p, a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout, a.stripped)
+    if a.command == "why":
+        why(a.project, a.data, a.upstream)
     if a.command in ("report", "all"):
         report(a.project, a.data, a.stripped)
     return 0

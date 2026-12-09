@@ -211,6 +211,20 @@ def called(pack: Pack) -> dict[int, int]:
     return out
 
 
+def prepared(pack: Pack, checkout: Path | None, tool) -> Pack:
+    """The pack with what the image says of itself, as `reconstruct` reads it: its imports and what the platform's headers
+    declare of them (D-052), every function it has (above), and the library functions it carries, recognised by their code
+    against the toolchain's static libraries, with the signatures their decorated names give."""
+    if checkout is not None:
+        from recon.adapters.skyrim.solve import with_imports
+        pack = with_imports(pack, checkout)
+    functions_of(pack)
+    if checkout is not None:
+        from recon.adapters.skyrim.library import with_library
+        pack = with_library(pack, tool, checkout / ".local/orchestrator/recon/library")
+    return pack
+
+
 def coverage(pack: Pack) -> dict:
     """The functions found and the share of the image's code they cover: of the bytes of its executable sections that are
     not padding (int3 between functions, zero fill), how many lie in a function found."""
@@ -249,4 +263,4 @@ def write_pack(exe: Path, out: Path, worktree: str | Path, validated: frozenset[
     return path, coverage(pack)
 
 
-__all__ = ["coverage", "exported", "gap_starts", "pointed_at", "pointer_slots", "functions_of", "write_pack"]
+__all__ = ["coverage", "prepared", "exported", "gap_starts", "pointed_at", "pointer_slots", "functions_of", "write_pack"]

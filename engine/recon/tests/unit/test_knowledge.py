@@ -460,7 +460,20 @@ def test_a_tail_jump_through_a_value_leaves_the_signature_unknown_rather_than_em
     thunk = Asm(0x2000)(I.create_mem(C.JMP_RM64, mem(R.RCX, 8)))       # f(p, ...): tail-jumps to p's second slot
     p = program(thunk)
     assert cd.indirect_signatures(p.normal(BASE + 0x2000), SOURCE) == {}
+    assert cd.indirect_signatures(p.normal(BASE + 0x2000), SOURCE, tails=True) == {}
     assert p.signature(BASE + 0x2000) is None
+
+
+def test_a_tail_jump_through_a_value_with_arguments_of_its_own_gives_the_function_a_signature():
+    # f(p, msg): tail-jumps to p->fn(p->ud, msg, 1), a callback it hands its last work to
+    f = Asm(0x2000)(I.create_reg_mem(C.MOV_R64_RM64, R.RAX, mem(R.RCX, 8)))(I.create_reg_mem(C.MOV_R64_RM64, R.RCX, mem(R.RCX, 16)))
+    f(I.create_reg_i32(C.MOV_R32_IMM32, R.R8D, 1))(I.create_reg(C.JMP_RM64, R.RAX))
+    p = program(f)
+    assert cd.indirect_signatures(p.normal(BASE + 0x2000), SOURCE) == {}         # what writes the code reads no tail
+    (site,) = cd.indirect_signatures(p.normal(BASE + 0x2000), SOURCE, tails=True).values()
+    assert len(site.params) == 3 and site.result is None
+    s = p.signature(BASE + 0x2000)
+    assert s is not None and len(s.params) == 2 and s.result is None
 
 
 def test_a_call_through_a_slot_that_holds_an_import_has_the_import_s_declared_signature():
@@ -730,7 +743,7 @@ def test_a_call_through_read_only_memory_that_holds_a_function_calls_that_functi
     assert program(g, f).signature(BASE + 0x3000) is None      # without the constant it stays a jump through a value
 
 
-def test_the_address_of_the_home_space_passed_on_is_a_variable_argument_list_and_leaves_the_signature_unknown():
+def test_the_address_of_the_home_space_passed_on_is_a_variable_argument_list_and_gives_the_fixed_parameters():
     """f(fmt, ...): the arguments in registers are spilled to the home space and its address handed on, as va_start does."""
     v = Asm(0x6000)(I.create_reg_mem(C.MOV_R32_RM32, R.EAX, mem(R.RDX)))(I.create_mem_reg(C.MOV_RM32_R32, mem(R.RCX), R.EAX))(T.ret())
     f = Asm(0x3000)(T.store(mem(R.RSP, 0x10), R.RDX))(T.store(mem(R.RSP, 0x18), R.R8))(T.store(mem(R.RSP, 0x20), R.R9))
@@ -738,8 +751,8 @@ def test_the_address_of_the_home_space_passed_on_is_a_variable_argument_list_and
     f.branch(C.CALL_REL32_64, 0x6000)
     f(T.add_rsp(40))(T.ret())
     p = program(f, v)
-    assert p.signature(BASE + 0x3000) is None
-    assert p.why_unknown(BASE + 0x3000) == "VARIADIC"
+    s = p.signature(BASE + 0x3000)                  # f(fmt, ...): one fixed parameter, the list from the second on
+    assert s is not None and cd.is_variadic(s) and s.params == (Slot(INT, 64),) and s.result is None
 
 
 def test_a_value_wider_than_a_register_inside_the_body_does_not_hide_the_parameters():

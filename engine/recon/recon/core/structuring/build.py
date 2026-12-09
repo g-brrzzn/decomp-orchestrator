@@ -518,7 +518,7 @@ class Builder:
 
     def call(self, o: Op) -> A.Expr:
         target = o.args[0]
-        key = target.value if isinstance(target, Const) else o.attr("site")
+        key = o.attr("site") or target.value  # type: ignore[union-attr]
         s = self.t.callees[key]
         args = []
         for k, (a, slot) in enumerate(zip(o.args[1:], s.params)):

@@ -21,7 +21,7 @@ from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference import types as ty
 from recon.core.inference.signature import INT, Convention, Evidence, NotReconstructed, Signature, Slot
-from recon.core.inference.sites import call_sites, caller_set, computed_width, direct_callees, indirect_signatures  # noqa: F401
+from recon.core.inference.sites import call_sites, caller_set, computed_width, direct_callees, indirect_signatures, is_variadic  # noqa: F401
 from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape, ir_nodes  # noqa: F401
 from recon.core.ir import idioms
 from recon.core.ir.model import Arg, Const, Fn, Op
@@ -215,6 +215,8 @@ class Generator:
                     s = callee(o.args[0])
                     assert s is not None
                     callees[o.args[0].value] = s
+                    if o.attr("variadic"):
+                        callees[o.attr("site")] = o.attr("variadic")      # what this call of a variadic function passes
             sites = {o.at: through[o.args[0]] for _b, o in (src.ops()) if o.kind == "call" and isinstance(o.args[0], int) and o.args[0] in through}
             for _b, o in f.ops():
                 if o.kind == "call" and not isinstance(o.args[0], Const):
