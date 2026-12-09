@@ -201,6 +201,8 @@ def indirect_signatures(fn: Fn, conv: Convention) -> dict[int, Signature]:
             if o.kind != "call" or not o.args or not isinstance(o.args[0], int) or o.args[0] in out:
                 continue
             have = dict(zip(o.attr("args") or (), o.args[1:]))  # type: ignore[call-overload]
+            # a location that holds the pointer called through is where the compiler kept it, not an argument
+            have = {n: v for n, v in have.items() if v != o.args[0]}
             last = max((k for k, (i_loc, f_loc) in enumerate(conv.slots) if (i_loc in have and own(have[i_loc], i_loc)) or (f_loc in have and own(have[f_loc], f_loc))), default=-1)
             slots = []
             for i_loc, f_loc in conv.slots[: last + 1]:

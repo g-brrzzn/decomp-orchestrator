@@ -192,23 +192,33 @@ class Generator:
             result, why = self.results[c.result]
             # a function that calls itself is called as it is written here
             own = Const(self.at, 8 * self.p.abi.word)
+            src = self.undone() if c.undo else self.fn
+
+            # a call through a value: what its site shows (`indirect_signatures`), on the form being lowered
+            through = indirect_signatures(src, self.p.conv)
 
             def callee(a: Arg) -> Signature | None:
+                if not isinstance(a, Const):
+                    return through.get(a)  # type: ignore[arg-type]
                 if a == own:
                     s = self.p.signature(self.at)
                     return None if s is None else replace(s, result=result)
                 if isinstance(a, Const) and a.value in other:
                     return other[a.value]
                 return self.p.callee(a)
-            f, slots = lw.lower(self.undone() if c.undo else self.fn, self.p.conv, self.p.abi, callee, result)
+            f, slots = lw.lower(src, self.p.conv, self.p.abi, callee, result)
             if c.unrotate:
                 f = unrotate(f)
-            callees: dict[int, Signature] = {}
+            callees: dict = {}                   # by address, and a call through a value by its site
             for _b, o in f.ops():
-                if o.kind == "call":
+                if o.kind == "call" and isinstance(o.args[0], Const):
                     s = callee(o.args[0])
-                    assert s is not None and isinstance(o.args[0], Const)
+                    assert s is not None
                     callees[o.args[0].value] = s
+            sites = {o.at: through[o.args[0]] for _b, o in (src.ops()) if o.kind == "call" and isinstance(o.args[0], int) and o.args[0] in through}
+            for _b, o in f.ops():
+                if o.kind == "call" and not isinstance(o.args[0], Const):
+                    callees[o.attr("site")] = sites[o.attr("site")[1]]
             self._lowered[key] = (f, Signature(slots, result, (("result", why.value),)), callees)
         return self._lowered[key]
 

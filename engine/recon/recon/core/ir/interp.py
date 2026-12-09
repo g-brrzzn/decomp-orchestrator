@@ -33,6 +33,8 @@ class World:
     sees: Callable[[list[tuple[int, int]]], None] = lambda spans: None
     #: the value of an operation that is a function of its argument but not defined here
     opaque: Callable[[str, int], int] = lambda op, x: UNDEF  # type: ignore[assignment,return-value]
+    #: where the call being made is (its operation's `at`), for a caller that tells calls through values apart
+    site: object = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,7 @@ def run(fn: Fn, w: World, steps: int = 20000) -> Exit | None:
             elif kind == "call":
                 names = o.attr("args")
                 w.sees([(r.lo, r.hi) for r in fn.regions if r.private for m in o.mem if m.region == r.name and m.after is None])
+                w.site = o.at
                 left = w.call(must(o.args[0]), dict(zip(names, map(val, o.args[1:]))), (w.frame + int(o.attr("sp"))) & MASK)  # type: ignore[call-overload,arg-type]
                 for n, v in zip(o.attr("defs"), o.defs):  # type: ignore[arg-type]
                     env[v] = left[n]

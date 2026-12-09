@@ -31,7 +31,10 @@ A first blocker hides the ones behind it; every step re-measures and re-ranks.
 
 Each step: synthetic fixtures first, then the lab before and after, no earlier match lost, local commit with the numbers.
 
-### G1. `recon decompile <exe>`: the honest entry point (small, first)
+### G1. `recon decompile <exe>`: the honest entry point — done (`3afee4a`)
+
+Result: 1,983 of 1,986 functions found from the image alone, exact extents, none spurious; the lab's numbers through this
+path equal those with the map's list.
 
 Today the lab gives the engine the linker map's function list, which a real executable does not have. Add a command that
 builds the pack from the executable alone (`.pdata`, import thunks, leaf chains, library recognition), runs every
@@ -39,7 +42,11 @@ function, and writes one `.cpp` per function with source plus a summary. Make th
 and report both numbers once, so the difference is known. Also report what share of the image's code bytes the found
 functions cover. This is the command a user runs on an arbitrary file.
 
-### G2. Indirect calls written as calls (28% of bytes)
+### G2. Indirect calls written as calls (28% of bytes) — part 1 done
+
+Result of part 1: `INDIRECT_CALL` 284 -> 25 (tail jumps through a value), byte-matched 480 -> 490, source 41.1% -> 43.5%
+of functions (8.1% -> 9.4% of bytes). Of the functions it unblocked, 79 now wait on `CALLEE_SIGNATURE_UNKNOWN` and 48
+on `LOCAL_IN_MEMORY`: G3 and G4 are next by bytes.
 
 The engine already reads a site's signature for a call through a value (`inference/sites.indirect_signatures`) and uses it
 for the caller's own signature; it refuses to write the call. Write it:

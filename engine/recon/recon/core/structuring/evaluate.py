@@ -32,7 +32,7 @@ class OutOfSteps(Exception):
 class Machine:
     read: Callable[[int, int], int]
     write: Callable[[int, int, int], None]
-    call: Callable[[int, tuple[int, ...]], int]          # (target, arguments) -> result bits
+    call: Callable[..., int]                             # (target, arguments[, site of a call through a value]) -> result bits
     size: Callable[[ty.CType], int]                      # of what a pointer points to
     steps: int = 1500
     locals: dict[int, int] = field(default_factory=dict)
@@ -111,6 +111,10 @@ class Machine:
             return self.convert(self.value(x.arg), x.arg.type, x.type)
         if isinstance(x, A.Call):
             r = self.call(x.target, tuple(self.value(a) for a in x.args))
+            return int(r & 255 != 0) if isinstance(x.type, ty.Bool) else r
+        if isinstance(x, A.CallThrough):
+            target = self.value(x.pointer)
+            r = self.call(target, tuple(self.value(a) for a in x.args), x.site)
             return int(r & 255 != 0) if isinstance(x.type, ty.Bool) else r
         if isinstance(x, A.Choose):
             y = x.yes if self.truth(x.cond) else x.no
@@ -314,8 +318,8 @@ class World:
 def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], size) -> tuple:
     w = World(seed, image)
 
-    def call(target: int, args: tuple[int, ...]) -> int:
-        r = callees[target].result
+    def call(target: int, args: tuple[int, ...], site: tuple | None = None) -> int:
+        r = callees[target if site is None else site].result
         v = w.callee(target, args)
         return 0 if r is None else v & (1 << r.width) - 1
     m = Machine(w.read, w.write, call, size)
@@ -344,7 +348,9 @@ def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees:
             entry[n] = x & (1 << p.width) - 1 | (_mix(seed, 18, k) << p.width & (1 << full) - 1 if p.width < full else 0)
 
     def values(at: object, have: dict[str, object]) -> tuple[int, Signature]:
-        s = callees[at]  # type: ignore[index]
+        # a call through a value is named by where it is, as the tree names it; its target is whatever the value was
+        site = ("site", world.site)
+        s = callees[site] if site in callees else callees[at]  # type: ignore[index]
         args = tuple(_low(have[conv.place(k, p.kind)], p.width) for k, p in enumerate(s.params))
         return w.callee(at, args), s  # type: ignore[arg-type]
 
@@ -362,7 +368,8 @@ def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees:
         return out
 
     try:
-        x = interp.run(fn, interp.World(w.read, w.write, entry, FRAME, call, lambda _s: None, lambda op, v: _mix(len(op), v) & 0xFFFFFFFF), 250)
+        world = interp.World(w.read, w.write, entry, FRAME, call, lambda _s: None, lambda op, v: _mix(len(op), v) & 0xFFFFFFFF)
+        x = interp.run(fn, world, 250)
     except Trapped:
         return ("trap",), w
     except OutOfSteps:
@@ -373,6 +380,7 @@ def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees:
         return ("out",), w
     vs = dict(x.values)
     if x.kind == "tail":
+        world.site = None                        # a tail exit is no call through a value (those are not written)
         try:
             v, s = values(x.target, vs)
         except OutOfSteps:

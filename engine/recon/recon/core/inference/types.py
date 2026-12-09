@@ -367,15 +367,15 @@ class Types:
                 self.unify(v, self.of(o.args[1]))
         elif k == "call":
             target = o.args[0]
-            assert isinstance(target, Const)
-            s = self.callees[target.value]
+            key = target.value if isinstance(target, Const) else o.attr("site")
+            s = self.callees[key]
             for j, (a, slot) in enumerate(zip(o.args[1:], s.params)):
-                v = self.slot(target.value, j, slot)
+                v = self.slot(key, j, slot)
                 if isinstance(a, int):
                     self.unify(v, self.of(a))
             if o.defs:
                 assert s.result is not None
-                self.unify(self.slot(target.value, -1, s.result), self.of(o.defs[0]))
+                self.unify(self.slot(key, -1, s.result), self.of(o.defs[0]))
         elif k in ("fadd", "fsub", "fmul", "fdiv", "fsqrt", "fcvt", "fround_near", "fround_zero", "fround_down", "fround_up", "frcp_approx", "frsqrt_approx"):
             floats(*o.args, *o.defs)
         elif k in ("flt", "fle", "feq", "funo"):

@@ -452,8 +452,8 @@ def test_a_function_that_calls_through_a_value_has_a_signature_and_so_do_its_cal
     s = p.signature(BASE + 0x2000)
     assert s is not None and s.params and s.params[0] == Slot("i", 64) and ("indirect-calls", "SITE") in s.evidence
     assert p.signature(BASE + RVA) is not None                    # the chain above it is no longer blocked
-    with pytest.raises(NotReconstructed, match="INDIRECT_CALL"):     # the call itself is still written only with its target
-        cd.Generator(p, BASE + 0x2000).make(cd.Choice(), set())
+    c = cd.Generator(p, BASE + 0x2000).make(cd.Choice(), set())     # and the call is written through a function pointer
+    assert c is not None and "reinterpret_cast<" in c.unit.text
 
 
 def test_a_tail_jump_through_a_value_leaves_the_signature_unknown_rather_than_empty():

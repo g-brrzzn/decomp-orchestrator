@@ -50,7 +50,8 @@ All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the fir
 | as found (`b471e66`) | 436 (22.0%) | 34.2% | 5.8% | 767 | 340 |
 | + imports declared and called by name | 462 (23.3%) | 36.8% | 6.6% | 664 | 277 |
 | + `.pdata` extents, library functions recognised, signatures from decorated names | 468 (23.6%) | 37.9% | 7.1% | 615 | 283 |
-| + import thunks as functions, leaf tail-jump chains | **480 (24.2%)** | **41.1%** | **8.1%** | 495 | 285 |
+| + import thunks as functions, leaf tail-jump chains | 480 (24.2%) | 41.1% | 8.1% | 495 | 285 |
+| + calls through values written through function pointers (G2), functions from the image alone | **490 (24.7%)** | **43.5%** | **9.4%** | 573 | 25 |
 
 No function byte-matched by an earlier engine was lost at any step.
 

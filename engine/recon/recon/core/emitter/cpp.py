@@ -178,6 +178,10 @@ class Emitter:
             return name, PRIMARY
         if isinstance(x, A.Call):
             return f"{self.callee(x.target)}({', '.join(self.e(a, ASSIGN) for a in x.args)})", POSTFIX
+        if isinstance(x, A.CallThrough):
+            # through a function pointer of the type the call site shows
+            kind = f"{self.type_name(x.type)} (*)({', '.join(self.type_name(a.type) for a in x.args)})"
+            return f"reinterpret_cast<{kind}>({self.e(x.pointer)})({', '.join(self.e(a, ASSIGN) for a in x.args)})", POSTFIX
         if isinstance(x, A.Choose):
             return f"{self.e(x.cond, CHOOSE + 1)} ? {self.e(x.yes, CHOOSE)} : {self.e(x.no, CHOOSE)}", CHOOSE
         raise AssertionError(x)

@@ -141,7 +141,9 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                         after.append(Op("cat", (back[n],), (high, r), (), (), o.at))
                     del back[n]
             after += [Op("undef", (v,), (), (), (), o.at) for _n, v in sorted(back.items())]
-            ops.append(Op("call", defs, (o.args[0], *args), tuple(x for x in o.attrs if x[0] in ("state",)), o.mem, o.at))
+            # a call through a value keeps where it is: its signature is the site's (`indirect_signatures`), named by it
+            site = () if isinstance(o.args[0], Const) else (("site", ("site", o.at)),)
+            ops.append(Op("call", defs, (o.args[0], *args), tuple(x for x in o.attrs if x[0] in ("state",)) + site, o.mem, o.at))
             ops += after
         t = b.term
         if t.kind in ("return", "tail"):

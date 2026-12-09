@@ -518,15 +518,20 @@ class Builder:
 
     def call(self, o: Op) -> A.Expr:
         target = o.args[0]
-        assert isinstance(target, Const)
-        s = self.t.callees[target.value]
+        key = target.value if isinstance(target, Const) else o.attr("site")
+        s = self.t.callees[key]
         args = []
         for k, (a, slot) in enumerate(zip(o.args[1:], s.params)):
-            t = self.t.ctype(self.t.slot(target.value, k, slot))
+            t = self.t.ctype(self.t.slot(key, k, slot))
             e = self.expr(a, t)
             args.append(self.converted(e, t))
-        r = ty.VOID if s.result is None else self.t.ctype(self.t.slot(target.value, -1, s.result))
-        return A.Call(target.value, tuple(args), r)
+        r = ty.VOID if s.result is None else self.t.ctype(self.t.slot(key, -1, s.result))
+        if isinstance(target, Const):
+            return A.Call(target.value, tuple(args), r)
+        p = self.expr(target)
+        if not isinstance(p.type, (ty.Ptr, ty.Int)) or p.type.width != 64:
+            raise NotReconstructed("INDIRECT_CALL")
+        return A.CallThrough(p, tuple(args), r, key)
 
     def converted(self, e: A.Expr, t: ty.CType) -> A.Expr:
         """The expression where a value of type `t` is expected: integers of one width convert by themselves."""

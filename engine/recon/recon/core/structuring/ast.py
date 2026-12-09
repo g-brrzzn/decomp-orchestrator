@@ -92,6 +92,16 @@ class Call:
 
 
 @dataclass(frozen=True, slots=True)
+class CallThrough:
+    """A call through a value (a function pointer, a virtual function's table entry): the pointer, the arguments, the type
+    of the result, and the call's place in the machine code, which names its signature (`Types.callees`)."""
+    pointer: "Expr"
+    args: tuple["Expr", ...]
+    type: CType
+    site: tuple
+
+
+@dataclass(frozen=True, slots=True)
 class Choose:
     cond: "Expr"
     yes: "Expr"
@@ -218,9 +228,9 @@ def rebuild(x, f):
     return type(x)(**{fl.name: new.get(fl.name, getattr(x, fl.name)) for fl in fields(x)})
 
 
-EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Call, Choose)
+EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Call, CallThrough, Choose)
 STMTS = (Assign, Do, If, Loop, Return, Break, Continue, Goto, Label, Declare)
 NODES = EXPRS + STMTS
 
-__all__ = ["AddressOf", "Assign", "Binary", "Body", "Break", "Call", "Cast", "Choose", "Continue", "Declare", "Do", "EXPRS", "Expr", "Field", "Global", "Goto", "If", "Index",
+__all__ = ["AddressOf", "Assign", "Binary", "Body", "Break", "Call", "CallThrough", "Cast", "Choose", "Continue", "Declare", "Do", "EXPRS", "Expr", "Field", "Global", "Goto", "If", "Index",
            "Label", "Local", "Loop", "NODES", "Num", "Return", "STMTS", "Stmt", "Unary", "data", "parts", "rebuild", "walk"]
