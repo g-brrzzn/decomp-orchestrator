@@ -170,8 +170,18 @@ def _compile(tool: Toolchain, work: Path, headers: tuple[str, ...], names: list[
     return {}
 
 
+#: Imports the compiler calls for an intrinsic the headers declare under another name, and how many arguments of its own
+#: (each a 64-bit value) it passes after the declared ones. `setjmp(buf)` is `_setjmp` to the headers; the compiler calls
+#: `_setjmp`, which the runtime's import library binds to `__intrinsic_setjmp`, with the caller's frame as a second
+#: argument (`mov rdx, rsp`). Code of the image calls it so; the source wrote `setjmp(buf)`.
+INTRINSIC_IMPORTS: dict[str, tuple[str, int]] = {"__intrinsic_setjmp": ("_setjmp", 1)}
+
+
 def import_signatures(tool: Toolchain, work: Path, names: list[str]) -> dict[str, Signature]:
-    """The signature of every name some group of headers declares as a plain function."""
+    """The signature of every name some group of headers declares as a plain function, and of an intrinsic's import
+    (`INTRINSIC_IMPORTS`): what the headers declare of its name, with the arguments the compiler adds."""
+    intrinsic = {n: INTRINSIC_IMPORTS[n] for n in names if n in INTRINSIC_IMPORTS}
+    names = [*names, *(d for d, _k in intrinsic.values())]
     want = sorted({n for n in names if IDENT.match(n)})
     found: dict[str, Signature] = {}
     for k, headers in enumerate(GROUPS):
@@ -187,7 +197,11 @@ def import_signatures(tool: Toolchain, work: Path, names: list[str]) -> dict[str
         types = c_types(tool, work / f"c{k}", headers, left)
         if types:
             found.update(_compile(tool, work / f"group{k}", headers, sorted(types), types))
+    for n, (declared, extra) in intrinsic.items():
+        s = found.get(declared)
+        if s is not None and n not in found:
+            found[n] = Signature((*s.params, *(Slot(INT, 64) for _k in range(extra))), s.result, (*s.evidence, ("intrinsic", declared)))
     return found
 
 
-__all__ = ["C_FLAGS", "FLAGS", "GROUPS", "c_types", "decode", "import_signatures", "probe_text"]
+__all__ = ["C_FLAGS", "FLAGS", "GROUPS", "INTRINSIC_IMPORTS", "c_types", "decode", "import_signatures", "probe_text"]

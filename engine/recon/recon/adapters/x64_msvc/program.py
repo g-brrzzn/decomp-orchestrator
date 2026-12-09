@@ -93,6 +93,13 @@ def _pointer_jump(insns: list[Lifted], k: int, leaders: set[int]) -> bool:
     return n.kind in ("load", "entry") and n.width == 64
 
 
+def _fixed_slot_jump(insns: list[Lifted], k: int, leaders: set[int]) -> bool:
+    """Whether the jump goes to a whole pointer read from a fixed address: a slot, never a table indexed by a value."""
+    v = Values().run(insns[sw.block_start(insns, k, leaders) : k + 1], CLOBBERED)
+    n = v.nodes[v.control[insns[k].rva]]
+    return n.kind == "load" and n.width == 64 and v.nodes[n.args[0]].kind == "const"
+
+
 def analyse(code: bytes, rva: int, image_base: int, validated: frozenset[str] | None, unwind_entries: list[UnwindEntry] | None = None) -> Analysis | Refusal:
     """`unwind_entries`: the `.pdata` entries inside the range, when there are any."""
     dec = decode_function(code, rva, image_base)
@@ -108,11 +115,25 @@ def analyse(code: bytes, rva: int, image_base: int, validated: frozenset[str] | 
     data = (dec.data_start, code[dec.data_start - rva :]) if dec.data_start is not None else None
     leaders = _leaders(insns, image_base)
     switches = sw.resolve(insns, image_base, data, leaders)
-    # with a table in the range an indirect jump is a switch or unresolved; without one a jump to a whole pointer leaves
-    tails = frozenset() if data is not None else frozenset(
-        i.rva for k, i in enumerate(insns) if isinstance(i.terminator, Goto) and not isinstance(i.terminator.target, Const) and _pointer_jump(insns, k, leaders))
+    # with a table in the range an indirect jump is a switch or unresolved, unless it reads its target from a fixed address
+    # (an import's slot); without one a jump to a whole pointer leaves
+    tails = frozenset(
+        i.rva for k, i in enumerate(insns) if isinstance(i.terminator, Goto) and not isinstance(i.terminator.target, Const)
+        and (_fixed_slot_jump(insns, k, leaders) if data is not None else _pointer_jump(insns, k, leaders)))
     try:
         graph = cf.build(insns, image_base, switches={r: d.targets for r, d in switches.items()}, tails=tails)
+        first = dict(switches)
+        found: dict[int, sw.Dispatch] = {}
+        for _round in range(8):      # a resolved switch's cases may be new ways into a dispatch: read again until it holds
+            more = sw.resolve_in(graph, image_base, data, insns, frozenset(found))
+            if more == found:
+                break
+            found = more
+            switches = {**first, **found}
+            graph = cf.build(insns, image_base, switches={r: d.targets for r, d in switches.items()}, tails=tails)
+        else:
+            switches = first             # no reading that holds: those jumps stay unresolved
+            graph = cf.build(insns, image_base, switches={r: d.targets for r, d in switches.items()}, tails=tails)
     except cf.CfgError as e:
         return Refusal("cfg", CONFLICT, e.reason)
     frame: fr.Frame | None = None

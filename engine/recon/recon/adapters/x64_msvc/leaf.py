@@ -7,7 +7,9 @@ not list it (D-049 gives the extents of the functions it lists). Such a function
 from there, following both ways of every branch, it must
 
 - never call, never write the stack pointer (but by `ret`) and never write a register the convention preserves;
-- end every path in `ret`, a jump to the start of a known function (a tail call) or a jump through a pointer in memory;
+- end every path in `ret`, a jump to the start of a known function (a tail call), a jump through a pointer in memory, or a
+  switch: a jump through a table of the function's own that `switch.py` resolves, on the same evidence as for any function
+  (the table follows the code, and the function's bytes end where the table does);
 - decode cleanly within the bytes it may have: up to the next known function or the end of the executable section;
 - be contiguous: its instructions do not overlap, and what lies between them is padding.
 
@@ -41,7 +43,15 @@ def leaf_extent(code: bytes, rva: int, image_base: int, is_start: Callable[[int]
     info = ix.InstructionInfoFactory()
     seen: dict[int, int] = {}
     todo = [rva]
-    while todo:
+    through: set[int] = set()                      # jumps through a value: a switch, or no leaf
+    table: tuple[dict[int, tuple[int, ...]], int, int] | None = None
+    while todo or through and table is None:
+        if not todo:
+            table = _switches(code, rva, image_base)
+            if table is None or not through <= set(table[0]):
+                return None, "JUMPS_THROUGH_A_VALUE"
+            todo = [t for j in through for t in table[0][j]]
+            continue
         pc = todo.pop()
         while pc not in seen:
             dec.position, dec.ip = pc - rva, image_base + pc
@@ -78,6 +88,13 @@ def leaf_extent(code: bytes, rva: int, image_base: int, is_start: Callable[[int]
             elif fc == F.INDIRECT_BRANCH and i.op0_kind == ix.OpKind.MEMORY and i.memory_index == ix.Register.NONE:
                 break                                # a tail call through an object's table (`jmp [rax+30h]`, a virtual call);
                 #                                      a jump table is indexed (`[base+index*8]`) or a register, never this
+            elif fc == F.INDIRECT_BRANCH and i.op0_kind == ix.OpKind.REGISTER:
+                if table is not None and pc not in table[0]:
+                    return None, "JUMPS_THROUGH_A_VALUE"
+                through.add(pc)                      # a switch, when its table is read (after every other path)
+                if table is not None:
+                    todo.extend(table[0][pc])
+                break
             elif fc == F.INDIRECT_BRANCH:
                 return None, "JUMPS_THROUGH_A_VALUE"
             else:
@@ -88,7 +105,30 @@ def leaf_extent(code: bytes, rva: int, image_base: int, is_start: Callable[[int]
             return None, "OVERLAPPING_INSTRUCTIONS"
         if c > b and not _padding(ix, code[b - rva:c - rva], b, image_base):
             return None, "NOT_CONTIGUOUS"
+    if table is not None:
+        _jumps, start, end = table
+        last = spans[-1][1]
+        if start < last or start > last and not _padding(ix, code[last - rva:start - rva], last, image_base):
+            return None, "NOT_CONTIGUOUS"
+        return end - rva, "LEAF"
     return spans[-1][1] - rva, "LEAF"
+
+
+def _switches(code: bytes, rva: int, image_base: int) -> tuple[dict[int, tuple[int, ...]], int, int] | None:
+    """The switches of the code at `rva` (`program.analyse` over the bytes it may have, which sets the table data after
+    the code apart): each jump's targets, where the tables start and where they end. None when there are none."""
+    from recon.adapters.x64_msvc import program
+
+    a = program.analyse(code, rva, image_base, None)
+    if isinstance(a, program.Refusal) or a.data_start is None or not a.switches:
+        return None
+    tables = sorted(t for d in a.switches.values() for t in d.tables)
+    end = a.data_start
+    for r, n in tables:              # the tables lie one after another from where the data starts, nothing between
+        if r != end and not (r < end):
+            return None
+        end = max(end, r + n)
+    return {d.rva: d.targets for d in a.switches.values()}, a.data_start, end
 
 
 def _padding(ix, gap: bytes, at: int, image_base: int) -> bool:

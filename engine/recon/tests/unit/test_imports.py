@@ -90,6 +90,12 @@ def test_the_platform_headers_declare_what_the_compiler_says(toolchain, tmp_path
     assert "NoSuchFunctionAnywhere" not in got and "??0decorated" not in got   # undeclared, no identifier
 
 
+def test_the_setjmp_intrinsic_import_takes_the_frame_after_what_the_header_declares(toolchain, tmp_path):
+    got = import_signatures(toolchain.tool, tmp_path, ["__intrinsic_setjmp"])
+    s = got["__intrinsic_setjmp"]                     # int _setjmp(jmp_buf), and the caller's frame the compiler adds
+    assert s.params == (Slot(INT, 64), Slot(INT, 64)) and s.result == Slot(INT, 32) and ("intrinsic", "_setjmp") in s.evidence
+
+
 def test_a_name_at_the_very_end_of_what_can_be_read_is_read():
     blob = image()
     end = 0x1428                                         # one past the last name's terminator

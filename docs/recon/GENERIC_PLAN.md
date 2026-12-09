@@ -95,6 +95,23 @@ The IR already models frame regions (`analysis/frame.py`, `ir/memory.py`); the r
 `x64_msvc/switch.py` reads MSVC jump tables for the game; find why the lab's (DLL, `__ImageBase`-relative tables, byte
 index tables) are unresolved and cover those forms; emit `switch`.
 
+Done (G5): every `UNRESOLVED_JUMP` of the lab is resolved. `switch.resolve_in` reads a dispatch over the function's
+graph: constants held in registers on every path from the entry (the image base set before a loop, a case offset), every
+way into the dispatch guarded on its own (`ja` that leaves, or `jbe` that goes on), re-read until the switches found hold.
+A guarded index that is itself a byte read from memory is no compressed table. The leaf rule accepts a leaf whose jump
+through a value is a resolved switch, its extent ending with its table; `jmp [fixed slot]` is a tail call also where the
+function has a table. `__intrinsic_setjmp` has the signature the compiler gives `setjmp`: `_setjmp(jmp_buf)` from the
+header and the frame it adds.
+
+Measured: no function changed level (500 byte-matched, 10.8% of bytes): the six functions behind unresolved jumps now
+stop at their next blocker, and Lua's cascade waits on two roots found since:
+
+- Callee-specific clobbers. MSVC keeps a volatile register live across a call to a static function it knows does not
+  write it (`luaC_barrierback_` keeps `r10` across `getgclist`); the engine takes every call to clobber every volatile
+  register and refuses (`READS_A_LOCATION_NOBODY_SET`). The registers a function of the image writes, with its callees,
+  are known from its code: a call should clobber only those. 235 Lua functions wait on this.
+- `PARAMETER_IN_TWO_LOCATIONS` in Lua's number comparisons (`LTnum`, `LEnum`), 228 functions.
+
 ### G6. Mismatch-directed search (byte-match frontier)
 
 Classify every compiled-but-different candidate by what differs (register choice, block order, branch polarity,

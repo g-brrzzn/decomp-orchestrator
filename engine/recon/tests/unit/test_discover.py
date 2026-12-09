@@ -36,9 +36,8 @@ def test_every_function_is_found_with_its_extent_from_the_image_alone(image, ups
     s, base = image
     path, found = write_pack(base / "pack" / "image.bin", base / "bare", upstream_worktree, v.load_validated())
     got = {f["rva"]: f["size"] for f in json.loads(path.read_text())["functions"]}
-    # A leaf that dispatches through a jump table (Pick) is not found yet: the leaf rule cannot bound `jmp rcx` (plan G5).
-    pick = s.names["Pick"][0]
-    truth = {rva: n for rva, n in s.sizes.items() if rva != pick}
+    # Pick is a leaf that dispatches through a jump table: its extent ends where its table does
+    truth = dict(s.sizes)
     assert {hex(r): got.get(r) for r in truth} == {hex(r): n for r, n in truth.items()}   # Add, Sub, Mul only by pointer; Unused by nothing
     assert set(got) == set(truth)                           # and nothing that is not a function
-    assert found["pct_code_covered"] > 70.0                 # all but Pick and its table
+    assert found["pct_code_covered"] > 95.0

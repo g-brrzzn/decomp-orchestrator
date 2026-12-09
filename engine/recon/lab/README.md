@@ -52,7 +52,8 @@ All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the fir
 | + `.pdata` extents, library functions recognised, signatures from decorated names | 468 (23.6%) | 37.9% | 7.1% | 615 | 283 |
 | + import thunks as functions, leaf tail-jump chains | 480 (24.2%) | 41.1% | 8.1% | 495 | 285 |
 | + calls through values written through function pointers (G2), functions from the image alone | 490 (24.7%) | 43.5% | 9.4% | 573 | 25 |
-| + overloaded imports declared from C, variadic functions and their calls, tail jumps through values with arguments (G3) | **500 (25.2%)** | **45.3%** | **10.8%** | 451 | 20 |
+| + overloaded imports declared from C, variadic functions and their calls, tail jumps through values with arguments (G3) | 500 (25.2%) | 45.3% | 10.8% | 451 | 20 |
+| + switches read from the whole graph, switch leaves found, the `setjmp` intrinsic's import (G5) | **500 (25.2%)** | **45.3%** | **10.8%** | 445 | 20 |
 
 No function byte-matched by an earlier engine was lost at any step.
 
