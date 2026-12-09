@@ -213,15 +213,34 @@ def _shard(args) -> tuple[list[dict], str]:
     return rows, ""
 
 
-def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, sample: int | None, shard: int, timeout: int) -> None:
+def stripped_pack(p: dict, data: Path, upstream: Path) -> tuple[Path, dict]:
+    """The pack `recon decompile` would make of the project's image: functions from the image alone, no map."""
+    sys.path.insert(0, str(ENGINE))
+    from recon.adapters.skyrim.discover import write_pack
+    from recon.adapters.x64_msvc import validate as v
+
+    path, found = write_pack(data / "packs" / p["name"] / "image.bin", data / "stripped" / p["name"], upstream, v.load_validated())
+    return path.parent, found
+
+
+def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, sample: int | None, shard: int, timeout: int,
+        stripped: bool = False) -> None:
     pack = data / "packs" / p["name"]
     truth = {int(k, 16): v for k, v in json.loads((data / "packs" / f"{p['name']}.truth.json").read_text()).items()}
     rvas = sorted(r for r, t in truth.items() if max_bytes is None or t["size"] <= max_bytes)
+    missing: list[int] = []
+    found: dict = {}
+    if stripped:
+        # The same functions, found from the image alone; one found with another extent, or not found, is not reconstructed.
+        pack, found = stripped_pack(p, data, upstream)
+        listed = {f["rva"]: f["size"] for f in json.loads((pack / "pack.json").read_text())["functions"]}
+        missing = [r for r in rvas if listed.get(r) != truth[r]["size"]]
+        rvas = [r for r in rvas if r not in missing]
     if sample is not None and sample < len(rvas):
         rvas = sorted(rvas, key=lambda r: hashlib.sha256(f"lab-sample-v1:{r}".encode()).digest())[:sample]
         rvas.sort()
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    runs = data / "runs" / p["name"] / stamp
+    runs = data / ("runs-stripped" if stripped else "runs") / p["name"] / stamp
     chunks = [rvas[i:i + shard] for i in range(0, len(rvas), shard)]
     say(f"[{p['name']}] {len(rvas)} functions in {len(chunks)} shards, {jobs} jobs -> {runs}")
     rows: list[dict] = []
@@ -235,13 +254,16 @@ def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, s
                 say(f"[{p['name']}] a shard gave no result: {err}")
             st = Counter(r["state"] for r in rows)
             say(f"[{p['name']}] {k}/{len(chunks)} shards, {len(rows)} functions, {dict(st)}, {time.monotonic() - t0:.0f}s")
+    rows += [{"rva": hex(r), "state": "NONE", "reason": "NOT_FOUND"} for r in missing]
     for r in rows:
         t = truth.get(int(r["rva"], 16), {})
         r["name"], r["object"], r["size"] = t.get("name"), t.get("object"), t.get("size", r.get("size"))
         if r.get("source"):
             r["source_path"] = str(next(runs.glob(f"s*/out/{r['source']}"), ""))
     (runs / "rows.json").write_text(json.dumps(sorted(rows, key=lambda r: int(r["rva"], 16)), indent=1))
-    latest = data / "runs" / p["name"] / "latest.txt"
+    if stripped:
+        (runs / "found.json").write_text(json.dumps(found, indent=1))
+    latest = runs.parent / "latest.txt"
     latest.write_text(stamp)
     say(f"[{p['name']}] done in {time.monotonic() - t0:.0f}s")
 
@@ -276,14 +298,14 @@ def level_table(rows: list[dict]) -> dict:
     return out
 
 
-def report(names: list[str] | None, data: Path) -> dict:
+def report(names: list[str] | None, data: Path, stripped: bool = False) -> dict:
     allrows: list[dict] = []
     per: dict[str, dict] = {}
     for p in projects(names):
-        latest = data / "runs" / p["name"] / "latest.txt"
+        latest = data / ("runs-stripped" if stripped else "runs") / p["name"] / "latest.txt"
         if not latest.is_file():
             continue
-        rows = json.loads((data / "runs" / p["name"] / latest.read_text().strip() / "rows.json").read_text())
+        rows = json.loads((latest.parent / latest.read_text().strip() / "rows.json").read_text())
         for r in rows:
             r["project"] = p["name"]
         allrows += rows
@@ -296,8 +318,9 @@ def report(names: list[str] | None, data: Path) -> dict:
            "buckets": {k: level_table(v) for k, v in sorted(by_bucket.items(), key=lambda kv: int(re.sub(r"\D.*", "", kv[0].lstrip(">")) or 0))},
            "reasons": [{"state": s, "reason": why, "functions": c} for (s, why), c in reasons.most_common(40)],
            "engine_errors": sum(1 for r in allrows if r["reason"] == "ENGINE_ERROR")}
-    (data / "report.json").write_text(json.dumps(rep, indent=1))
-    (data / "report.md").write_text(markdown(rep), encoding="utf-8")
+    name = "report-stripped" if stripped else "report"
+    (data / f"{name}.json").write_text(json.dumps(rep, indent=1))
+    (data / f"{name}.md").write_text(markdown(rep), encoding="utf-8")
     print(markdown(rep))
     return rep
 
@@ -331,6 +354,7 @@ def main() -> int:
     ap.add_argument("--sample", type=int)
     ap.add_argument("--shard", type=int, default=16)
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per shard")
+    ap.add_argument("--stripped", action="store_true", help="find the functions from the image alone, as `recon decompile` does, not from the map")
     a = ap.parse_args()
     if a.command in ("build", "run", "all") and not a.upstream:
         ap.error("--upstream is needed")
@@ -340,9 +364,9 @@ def main() -> int:
             build(p, a.data, a.upstream)
     if a.command in ("run", "all"):
         for p in projects(a.project):
-            run(p, a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout)
+            run(p, a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout, a.stripped)
     if a.command in ("report", "all"):
-        report(a.project, a.data)
+        report(a.project, a.data, a.stripped)
     return 0
 
 

@@ -257,15 +257,46 @@ def _inside(starts: list[int], size: dict[int, int], rva: int) -> bool:
 
 
 def unwind_extents(image: PinnedImage, size: dict[int, int]) -> dict[int, int]:
-    """The extents, and those the image's exception directory gives the functions upstream does not list (D-049)."""
+    """The extents, and those the image's exception directory gives the functions upstream does not list (D-049).
+
+    The compiler gives one function several entries where its prologue or epilogue changes what unwinding must do: the
+    first entry starts the function, each later one chains to it (`UNW_FLAG_CHAININFO`). A function's extent runs from its
+    first entry through every entry chained to it that follows on without a gap, so it is the whole function, not its
+    first part."""
     entries = []
+    root: dict[int, int] = {}                    # begin of a chained entry -> begin of the entry it chains to
     for b, e, u in image.runtime_functions():
         try:
-            chained = bool(uw.read_unwind(image.read, u).flags & uw.UNW_FLAG_CHAININFO)
+            info = uw.read_unwind(image.read, u)
+            chained = bool(info.flags & uw.UNW_FLAG_CHAININFO)
+            if chained and info.chained is not None:
+                root[b] = info.chained[0]
         except (ValueError, IndexError):
             chained = True                       # unreadable: it starts nothing the engine can tell
         entries.append((b, e, chained))
-    return with_unwind_entries(size, entries)[0]
+    ends = {b: e for b, e, _c in entries}
+
+    def first(b: int) -> int:
+        for _ in range(32):
+            if b not in root:
+                return b
+            b = root[b]
+        return b
+
+    parts: dict[int, list[tuple[int, int]]] = {}
+    for b, e, chained in entries:
+        if chained and b in root:
+            parts.setdefault(first(b), []).append((b, e))
+    whole = []
+    for b, e, chained in entries:
+        if not chained:
+            for pb, pe in sorted(parts.get(b, [])):
+                if pb != e:
+                    break                        # a part placed apart from the function: the extent stops before it
+                e = pe
+        whole.append((b, e, chained))
+    del ends
+    return with_unwind_entries(size, whole)[0]
 
 
 def write_atomically(path: Path, text: str) -> None:

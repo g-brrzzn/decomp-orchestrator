@@ -75,6 +75,9 @@ def leaf_extent(code: bytes, rva: int, image_base: int, is_start: Callable[[int]
                 pc = end
             elif fc == F.INDIRECT_BRANCH and i.is_ip_rel_memory_operand:
                 break                                # a tail call through a pointer the image holds
+            elif fc == F.INDIRECT_BRANCH and i.op0_kind == ix.OpKind.MEMORY and i.memory_index == ix.Register.NONE:
+                break                                # a tail call through an object's table (`jmp [rax+30h]`, a virtual call);
+                #                                      a jump table is indexed (`[base+index*8]`) or a register, never this
             elif fc == F.INDIRECT_BRANCH:
                 return None, "JUMPS_THROUGH_A_VALUE"
             else:

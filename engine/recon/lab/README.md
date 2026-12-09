@@ -36,6 +36,9 @@ python lab/lab.py report --data D                                   # report.md 
 ```
 
 `--project P` (repeatable) limits any command to some projects; `--max-bytes N` and `--sample N` limit `run`.
+`--stripped` (with `run` and `report`) gives the engine the functions it finds in the image alone, as `recon decompile`
+does, instead of the map's list: the same functions are measured, and one not found (or found with another extent) counts
+as `NONE NOT_FOUND`. Its report is `report-stripped.md`.
 `D` is a directory outside this repository; nothing the lab writes is committed.
 
 ## Measurements
@@ -50,3 +53,7 @@ All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the fir
 | + import thunks as functions, leaf tail-jump chains | **480 (24.2%)** | **41.1%** | **8.1%** | 495 | 285 |
 
 No function byte-matched by an earlier engine was lost at any step.
+
+With `--stripped` (functions from the image alone, as `recon decompile` finds them) the last row is the same: 1,983 of
+the 1,986 functions are found with their exact extent and nothing that is not a function is found; the three missed
+were not reconstructed with the map's list either.

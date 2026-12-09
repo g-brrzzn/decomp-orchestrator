@@ -207,12 +207,10 @@ def cmd_reconstruct(args) -> int:
             from recon.adapters.skyrim.solve import with_imports
             pack = with_imports(pack, Path(args.checkout))
         wanted = sorted(int(x, 0) for x in args.function) or sorted(pack.size)
-        # Functions the pack does not list but the image's exception directory gives (D-049): an image's own record of
-        # where its non-leaf functions are, which every x64 executable has, so callees outside the list are known too.
-        from recon.adapters.skyrim.solve import import_thunks, unwind_extents
-        pack.size = unwind_extents(pack.image, pack.size)
-        # import thunks are functions too: a tail jump to one is a tail call, not a jump inside the caller's own bytes
-        pack.size |= import_thunks(pack)
+        # Functions the pack does not list but the image says it has (D-049 and `discover`): its exception directory, its
+        # import thunks, and the leaves calls, addresses and exports lead to, so callees outside the list are known too.
+        from recon.adapters.skyrim.discover import functions_of
+        functions_of(pack)
         if args.checkout:
             # Library functions the image carries (operator new and delete, runtime support), recognised by their code
             # against the toolchain's static libraries; their signatures come from their decorated names.

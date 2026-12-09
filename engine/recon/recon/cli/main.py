@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import TextIO
 
@@ -137,6 +138,17 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--function", action="append", default=[], help="RVA; every function of the pack when not given")
     r.add_argument("--budget", action="append", default=[], metavar="KIND=N", help="an operation budget of each function's search (candidates, compiles, solverUnits, irNodes, expansions)")
     r.add_argument("--frontiers", help="where a search that exhausts a budget saves its frontier, and resumes from it")
+    dc = sub.add_parser("decompile", help="source for as much of an x64 executable as the engine reconstructs, from the executable alone")
+    dc.add_argument("exe", help="the executable (PE32+ x64: .exe or .dll)")
+    dc.add_argument("--out", required=True, help="where the pack, the sources, decompiled.cpp and summary.md go")
+    dc.add_argument("--worktree", help="upstream worktree (the comparator and the recipes); default RECON_UPSTREAM_WORKTREE")
+    dc.add_argument("--checkout", help="the checkout whose toolchain to use; default RECON_CHECKOUT, else the worktree")
+    dc.add_argument("--recipe", help="the recipe file; default the worktree's MSVC 19.16 /O2 recipe")
+    dc.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    dc.add_argument("--shard", type=int, default=12, help="functions per worker process")
+    dc.add_argument("--timeout", type=int, default=3600, help="seconds a shard may take")
+    dc.add_argument("--max-bytes", type=int, help="reconstruct only functions of at most this size")
+    dc.add_argument("--budget", action="append", default=[], metavar="KIND=N", help="as for reconstruct")
     f = sub.add_parser("measure-filter", help="D8: compile and compare every tree the execution check rejects; counts (exit 1: a false rejection)")
     f.add_argument("--pack", help="a synthetic pack; without it, a sample of the real target's unmatched functions")
     f.add_argument("--worktree", required=True, help="upstream worktree at the pinned base: the comparator")
@@ -201,6 +213,10 @@ def main(argv: list[str] | None = None) -> int:
         from recon.cli import commands
 
         return getattr(commands, "cmd_" + args.cmd.replace("-", "_"))(args)
+    if args.cmd == "decompile":
+        from recon.cli.decompile import cmd_decompile
+
+        return cmd_decompile(args)
     from recon.adapters.skyrim.environment import run_doctor
 
     report = run_doctor(args.worktree, args.checkout, args.data_dir)
