@@ -1,0 +1,94 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Generic executables: the next phase
+
+Goal: hand the engine any x64 Windows executable and get C++ for a large share of it, byte-matched where the compiler is
+known, semantically checked everywhere else. Progress is measured on the lab (`engine/recon/lab`), never on the game alone.
+
+## Where it stands (lab, 1,986 functions, `7536a07`)
+
+| | functions | bytes |
+|---|---:|---:|
+| byte-matched | 480 (24.2%) | ~1% |
+| with source (byte-matched + compiled + semantically valid) | 41.1% | **8.1%** |
+
+Functions up to 16 bytes have source 94% of the time; above 256 bytes, under 3%. Coverage by bytes is decided by the
+large functions, so the order below follows **bytes without source**, by first blocker (344,706 bytes in all):
+
+| First blocker | bytes without source | share | where |
+|---|---:|---:|---|
+| `INDIRECT_CALL` | 97,496 | 28.3% | function pointers (zlib, Lua) and virtual calls (Box2D, tinyxml2), mostly in functions over 256 bytes |
+| `CALLEE_SIGNATURE_UNKNOWN` | 89,680 | 26.0% | cascades, variadic callees (`printf`, `sscanf_s`), callees that are themselves blocked |
+| `LOCAL_IN_MEMORY` | 39,925 | 11.6% | arrays, structures and address-taken locals on the stack |
+| `UNRESOLVED_JUMP` | 24,820 | 7.2% | `switch` jump tables (Lua's interpreter loop) |
+| `VECTOR_VALUE` | 16,128 | 4.7% | SSE values beyond scalars |
+| `STACK_ARGUMENTS` | 12,500 | 3.6% | calls with more than four arguments |
+
+Byte-matching has its own frontier: 329 functions compile but differ, 166 of them by 4 bytes or fewer.
+
+A first blocker hides the ones behind it; every step re-measures and re-ranks.
+
+## Steps
+
+Each step: synthetic fixtures first, then the lab before and after, no earlier match lost, local commit with the numbers.
+
+### G1. `recon decompile <exe>`: the honest entry point (small, first)
+
+Today the lab gives the engine the linker map's function list, which a real executable does not have. Add a command that
+builds the pack from the executable alone (`.pdata`, import thunks, leaf chains, library recognition), runs every
+function, and writes one `.cpp` per function with source plus a summary. Make the lab use the same path (`--stripped`),
+and report both numbers once, so the difference is known. Also report what share of the image's code bytes the found
+functions cover. This is the command a user runs on an arbitrary file.
+
+### G2. Indirect calls written as calls (28% of bytes)
+
+The engine already reads a site's signature for a call through a value (`inference/sites.indirect_signatures`) and uses it
+for the caller's own signature; it refuses to write the call. Write it:
+
+1. A call through any value as a call through a function pointer, `((R (*)(A...))p)(args)`, with the site's signature.
+   This is the semantic level for every executable.
+2. Virtual calls (`call [reg+off]` where `reg` was read from the object's first field): from the image's RTTI and
+   vtables (`x64_msvc/rtti.py`), the classes, their vtables and slot counts; a call through slot *k* of an object whose
+   class is known becomes a virtual member call. Needed for byte-matching C++.
+
+Gate: `INDIRECT_CALL` as first blocker falls to near zero on the lab; the evaluator's execution check covers calls through
+pointers (a test where the pointer is wrong must fail).
+
+### G3. The signature cascade (26% of bytes)
+
+Re-rank `CALLEE_SIGNATURE_UNKNOWN` by the callee's own reason over the whole lab (a script exists in the session notes;
+make it `lab.py why`). Expected work, in order of what the ranking shows:
+
+1. Variadic callees: a call to a known variadic function (from its declaration or decorated name, `ZZ`) passes what the
+   site sets; write it with the declared fixed parameters and the site's extra arguments.
+2. Callees blocked by the steps above (indirect calls, stack arguments) become known when those land; re-measure.
+3. Callees whose result use is ambiguous: take the reading their callers agree on (already partly there, D-069).
+
+### G4. Locals in memory (12% of bytes)
+
+Stack arrays, structures and address-taken scalars: a frame region becomes a local of a recovered type (array of the
+accessed width, or a structure whose members are the accessed offsets), passed by address where its address leaves.
+The IR already models frame regions (`analysis/frame.py`, `ir/memory.py`); the refusal is in lowering and the emitter.
+
+### G5. Switch tables (7% of bytes)
+
+`x64_msvc/switch.py` reads MSVC jump tables for the game; find why the lab's (DLL, `__ImageBase`-relative tables, byte
+index tables) are unresolved and cover those forms; emit `switch`.
+
+### G6. Mismatch-directed search (byte-match frontier)
+
+Classify every compiled-but-different candidate by what differs (register choice, block order, branch polarity,
+constant form, stack layout, signedness, call or relocation) and expand only the source choices that address that kind,
+as `DETERMINISTIC_MATCHING_CONVERGENCE.md` Phase 9 describes. Start with the 82 functions at distance 1 and the 84 at 2-4.
+
+### G7. Other compilers and versions (later)
+
+The semantic level needs no particular compiler; byte-matching does. Read the image's Rich header to name the linker and
+compiler builds that made it, pick the matching toolset among upstream's recipes (MSVC 19.00 to 19.16), and report the
+compiler a file was built with even when none is installed. Other compilers (Clang, GCC/MinGW) stay at the semantic level.
+
+### Throughout
+
+* Performance: Lua (348 functions) takes ~9 minutes; profile before the lab grows.
+* Grow the corpus when a step stops moving numbers: add a project with heavy virtual dispatch and one with C-style
+  callbacks, and keep a held-out project the steps are never tuned on.
+* Keep the game's suite green: these steps touch shared code (`core/`, `x64_msvc/`).
