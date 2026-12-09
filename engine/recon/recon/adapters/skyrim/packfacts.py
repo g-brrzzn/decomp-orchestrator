@@ -45,6 +45,8 @@ class PackFacts:
     import_signatures: dict[str, Signature] = field(default_factory=dict)
     #: the import address table, [begin, end) RVAs
     iat: tuple[int, int] = (0, 0)
+    #: function RVA -> (decorated name, signature) of a library function the image links, recognised by its code (libsig)
+    library: dict[int, tuple[str, Signature]] = field(default_factory=dict)
     _starts: list[int] | None = field(default=None, repr=False)
 
     @classmethod
@@ -115,6 +117,15 @@ class PackFacts:
         is no name the source can call: it is known for what it takes and returns, not yet written as a call (D-052)."""
         d = self.declarations.get(at - self.image.image_base)
         if d is None:
+            imp = self.imports.get(at - self.image.image_base)
+            if imp is not None and imp.name and imp.name.isidentifier() and imp.name in self.import_signatures:
+                # a slot of the import address table, called through (`call [slot]`): the import, by its own name
+                return imp.name, self.import_signatures[imp.name]
+            lib = self.library.get(at - self.image.image_base)
+            if lib is not None:
+                # a library function the image carries: its signature from its decorated name. That name is no
+                # identifier the source can call, so callers name it as they name any other function.
+                return lib
             return self._thunk(at - self.image.image_base)
         name = scoped(d[0])
         return None if name is None else (name, d[1])
@@ -131,6 +142,11 @@ class PackFacts:
         sig = self.import_signatures.get(imp.name) if imp is not None and imp.name else None
         return None if sig is None else (f"{imp.library}!{imp.name}", sig)  # type: ignore[union-attr]
 
+    def imported_slot(self, rva: int) -> bool:
+        """Whether `rva` is a slot of the import address table whose function is declared."""
+        imp = self.imports.get(rva)
+        return imp is not None and bool(imp.name) and imp.name in self.import_signatures
+
     def slot_signature(self, at: int) -> Signature | None:
         """The signature of the imported function whose slot of the import address table is at `at`, or None."""
         imp = self.imports.get(at - self.image.image_base)
@@ -139,6 +155,7 @@ class PackFacts:
     def imports_digest(self) -> str:
         """A digest of what is declared of imported functions: which slot holds which, and their signatures."""
         rows = sorted((rva, i.library, i.name or "", repr(self.import_signatures.get(i.name or ""))) for rva, i in self.imports.items())
+        rows += sorted((rva, "library", n, repr(s)) for rva, (n, s) in self.library.items())
         return hashlib.sha256(repr(rows).encode()).hexdigest()
 
     def namespace(self) -> dict[str, str]:

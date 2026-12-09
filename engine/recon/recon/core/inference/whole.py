@@ -222,6 +222,10 @@ class Program:
     def callee(self, target: Arg) -> Signature | None:
         return self.signature(target.value) if isinstance(target, Const) else None
 
+    def imported(self, address: int) -> Signature | None:
+        """The signature of the imported function whose slot is at `address`, or None when it is no declared slot."""
+        return self._slot(address)
+
     def _held(self, address: int) -> int | None:
         """The function of the program whose address read-only memory at `address` holds (D-073): a constant function
         pointer, not an import's slot (a declaration gives those, `slot`)."""

@@ -119,6 +119,31 @@ def size_of(types: ty.Types) -> Callable[[ty.CType], int]:
     return size
 
 
+def through_slots(fn: Fn, imported: Callable[[int], Signature | None]) -> Fn:
+    """Calls and tail jumps through a value read from a slot of the import address table, as calls of the slot itself.
+
+    `call [slot]` is how a declared import is called: the loader writes the function's address into the slot, so the value
+    the call goes through names the import, not a pointer the program computed. With the slot as the target, the call is
+    read with the import's declaration and written as a call of the import by name; the load is left without a use. A slot
+    that declares nothing is left as it is (`imported` gives None)."""
+    d = {v: o for v, (_b, o) in fn.defining().items()}
+
+    def target(a: Arg) -> Arg:
+        o = d.get(a) if isinstance(a, int) else None
+        if isinstance(o, Op) and o.kind == "load" and o.args and isinstance(o.args[0], Const) and imported(o.args[0].value) is not None:
+            return Const(o.args[0].value, o.args[0].width)
+        return a
+
+    blocks = []
+    changed = False
+    for b in fn.blocks:
+        ops = tuple(replace(o, args=(target(o.args[0]), *o.args[1:])) if o.kind == "call" and o.args else o for o in b.ops)
+        term = replace(b.term, args=(target(b.term.args[0]), *b.term.args[1:])) if b.term.kind == "tail" and b.term.args else b.term
+        changed |= ops != b.ops or term != b.term
+        blocks.append(replace(b, ops=ops, term=term))
+    return replace(fn, blocks=tuple(blocks)) if changed else fn
+
+
 class Generator:
     """Candidates of one function."""
 
@@ -127,7 +152,7 @@ class Generator:
         self.at = at
         # the reaches of thread-local variables read as the variables (D-074): `thread`, where the program's image keeps them
         self.thread = getattr(program, "thread", None)
-        self.fn = thread_locals(program.normal(at), self.thread)
+        self.fn = through_slots(thread_locals(program.normal(at), self.thread), program.imported)
         self.results = sg.results(self.fn, program.conv, program.callee)
         self._undone: Fn | None = None
         self._lowered: dict[tuple, tuple[Fn, Signature, dict[int, Signature]]] = {}
@@ -203,7 +228,8 @@ class Generator:
             return None
         seen.add(body.digest())
         rva = self.at - self.p.base
-        unit = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False).unit(body, rva)
+        unit = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
+                       imported=lambda at: self.p.imported(at) is not None).unit(body, rva)
         verdict = ev.compare(body, self.fn, self.p.conv, sig, self._called(callees, self.read_as(c)), size_of(t), self.p.image)
         return Candidate(c, unit, body, body.digest(), verdict, sig, body.assumptions, self.fn.assumptions, f.history, t)
 

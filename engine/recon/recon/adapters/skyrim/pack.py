@@ -65,6 +65,9 @@ class Workshop:
             n = coff.plain(r.symbol)
             if n in names and not self._declared_name(n):
                 return names[n]
+            # an import declared dllimport is reached through its slot: `__imp_<name>` is the slot the unit names
+            if r.symbol.startswith("__imp_") and r.symbol[6:] in names and self.pack.imported_slot(names[r.symbol[6:]]):
+                return names[r.symbol[6:]]
             return self._data(r)
         return resolve
 

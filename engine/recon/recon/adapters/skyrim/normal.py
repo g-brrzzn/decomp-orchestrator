@@ -43,9 +43,10 @@ def normal_form(image: PinnedImage, validated: frozenset[str] | None, rva: int, 
     return validate.require(validate.admit(passes.normalise(fn, CALLING), CALLING))
 
 
-def leaf_size(image: PinnedImage, size: dict[int, int], starts: list[int], rva: int) -> int | None:
+def leaf_size(image: PinnedImage, size: dict[int, int], starts: list[int], rva: int, depth: int = 4) -> int | None:
     """The size of the leaf function at `rva` (D-051), from the listed extents `size` (`starts`: their sorted starts), or
-    None when no leaf starts there."""
+    None when no leaf starts there. A tail jump out of its bytes may lead to a listed function or to another leaf
+    (`operator delete[]` jumping to `operator delete`), followed at most `depth` leaves deep."""
     k = bisect.bisect_right(starts, rva)
     if k and starts[k - 1] + size[starts[k - 1]] > rva:
         return None                                  # a place inside a listed function
@@ -60,7 +61,9 @@ def leaf_size(image: PinnedImage, size: dict[int, int], starts: list[int], rva: 
         hi = min(hi, starts[k])
     if hi <= rva:
         return None
-    return leaf_extent(image.read(rva, hi - rva), rva, image.image_base, size.__contains__)[0]
+    def is_start(t: int) -> bool:
+        return t in size or (depth > 0 and leaf_size(image, size, starts, t, depth - 1) is not None)
+    return leaf_extent(image.read(rva, hi - rva), rva, image.image_base, is_start)[0]
 
 
 __all__ = ["leaf_size", "normal_form"]

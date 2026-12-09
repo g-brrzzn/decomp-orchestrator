@@ -222,6 +222,40 @@ def with_imports(pack: Pack, checkout: Path) -> Pack:
     return pack
 
 
+def import_thunks(pack: Pack) -> dict[int, int]:
+    """RVA -> 6 for each import thunk of the image: `jmp [slot]` through a slot of the import address table, in the run the
+    linker writes them in. A jump through a slot is a thunk where it stands after padding (or where an executable section
+    starts), or as one of a run of at least two such jumps back to back; a function's own tail jump through a slot follows
+    its other instructions and is followed by padding, so it is never read as one."""
+    out: dict[int, int] = {}
+    for s in pack.image.pe.sections:
+        if not s.flags & SCN_MEM_EXECUTE:
+            continue
+        n = min(s.raw_size, s.vsize or s.raw_size)
+        code = pack.image.read(s.vaddr, n)
+
+        def jump(k: int) -> bool:
+            if k < 0 or k + 6 > n or code[k] != 0xFF or code[k + 1] != 0x25:
+                return False
+            return s.vaddr + k + 6 + int.from_bytes(code[k + 2:k + 6], "little", signed=True) in pack.imports
+
+        k = 0
+        while k + 6 <= n:
+            if jump(k) and (k == 0 or code[k - 1] in (0xCC, 0x90) or s.vaddr + k - 6 in out or jump(k + 6)):
+                out[s.vaddr + k] = 6
+                k += 6
+                continue
+            k += 1
+    inside = sorted(pack.size)
+    return {r: n for r, n in out.items() if r not in pack.size and not _inside(inside, pack.size, r)}
+
+
+def _inside(starts: list[int], size: dict[int, int], rva: int) -> bool:
+    import bisect
+    k = bisect.bisect_right(starts, rva)
+    return bool(k) and starts[k - 1] + size[starts[k - 1]] > rva
+
+
 def unwind_extents(image: PinnedImage, size: dict[int, int]) -> dict[int, int]:
     """The extents, and those the image's exception directory gives the functions upstream does not list (D-049)."""
     entries = []

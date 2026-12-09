@@ -67,15 +67,18 @@ def float_text(bits: int, w: int) -> str:
 
 class Emitter:
     def __init__(self, types: ty.Types, image_base: int, rva: int, name: str | None = None, prefix: str = "",
-                 names: "Callable[[int], str | None]" = lambda at: None, thread_local: "Callable[[int], bool]" = lambda at: False) -> None:
+                 names: "Callable[[int], str | None]" = lambda at: None, thread_local: "Callable[[int], bool]" = lambda at: False,
+                 imported: "Callable[[int], bool]" = lambda at: False) -> None:
         """`names(address)`: the name a declaration gives a callee, or None for the name made from its address;
-        `thread_local(address)`: whether the object there is a thread-local variable (D-074), declared so."""
+        `thread_local(address)`: whether the object there is a thread-local variable (D-074), declared so;
+        `imported(address)`: whether a callee is an import called through its slot, declared `dllimport` with C linkage."""
         self.t = types
         self.base = image_base
         self.name = name or f"Function{rva:X}"
         self.prefix = prefix
         self.names = names
         self.thread_local = thread_local
+        self.imported = imported
         self.callees: dict[int, str] = {}
         self.globals: dict[int, tuple[str, ty.CType | None]] = {}      # None: an object only its address is taken of
         self.locals: dict[int, str] = {}
@@ -310,7 +313,8 @@ class Emitter:
             ps = [self.t.ctype(self.t.slot(at, k, p)) for k, p in enumerate(s.params)]
             r = ty.VOID if s.result is None else self.t.ctype(self.t.slot(at, -1, s.result))
             roots += [r, *ps]
-            decls.append(f"{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))});")
+            link = 'extern "C" __declspec(dllimport) ' if self.imported(at) else ""
+            decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))});")
         for at, (name, t) in sorted(self.globals.items()):
             roots.append(t)
             decls.append(f"extern {'thread_local ' if self.thread_local(at) else ''}{type_name(t)} {name};")
