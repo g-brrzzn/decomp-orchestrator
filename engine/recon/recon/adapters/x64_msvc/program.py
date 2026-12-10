@@ -51,6 +51,8 @@ class Analysis:
     frame_refusal: str | None
     switches: dict[int, sw.Dispatch] = field(default_factory=dict)
     data_start: int | None = None
+    #: the locations a call of the function at an address leaves as they were (`writes.py`), or None: the convention's
+    kept: Callable[[int], frozenset[str]] | None = None
     unwind_checked: int = 0
     unwind_conflicts: tuple[str, ...] = ()
 
@@ -100,8 +102,10 @@ def _fixed_slot_jump(insns: list[Lifted], k: int, leaders: set[int]) -> bool:
     return n.kind == "load" and n.width == 64 and v.nodes[n.args[0]].kind == "const"
 
 
-def analyse(code: bytes, rva: int, image_base: int, validated: frozenset[str] | None, unwind_entries: list[UnwindEntry] | None = None) -> Analysis | Refusal:
-    """`unwind_entries`: the `.pdata` entries inside the range, when there are any."""
+def analyse(code: bytes, rva: int, image_base: int, validated: frozenset[str] | None, unwind_entries: list[UnwindEntry] | None = None,
+            kept: Callable[[int], frozenset[str]] | None = None) -> Analysis | Refusal:
+    """`unwind_entries`: the `.pdata` entries inside the range, when there are any. `kept(address)`: what a call of the
+    function at that address leaves as it was (`writes.py`); without it every call changes what the convention lets it."""
     dec = decode_function(code, rva, image_base)
     if dec.error is not None:
         return Refusal("decode", CONFLICT if dec.error == "ambiguous-data-reference" else INVALID, dec.error)
@@ -139,10 +143,10 @@ def analyse(code: bytes, rva: int, image_base: int, validated: frozenset[str] | 
     frame: fr.Frame | None = None
     why: str | None = None
     try:
-        frame = fr.analyse(graph, CALLING, WIDTHS)
+        frame = fr.analyse(graph, CALLING, WIDTHS, kept)
     except fr.FrameError as e:
         why = e.reason
-    a = Analysis(rva, len(code), insns, graph, df.solve(graph, CALLING), frame, why, switches, dec.data_start)
+    a = Analysis(rva, len(code), insns, graph, df.solve(graph, CALLING, kept), frame, why, switches, dec.data_start, kept=kept)
     if frame is not None and unwind_entries is not None:
         a.unwind_checked, a.unwind_conflicts = agreement(frame, unwind_entries, rva)
     return a
@@ -173,7 +177,7 @@ def to_ir(a: Analysis, image_base: int, unwind_entries: list[UnwindEntry] | None
             raise ib.BuildRefusal(a.frame_refusal or "no-frame")
         if a.unwind_conflicts:
             raise ib.BuildRefusal("frame-contradicts-unwind-data")
-        return ib.build(a.cfg, a.flow, a.frame, CALLING, WIDTHS, image_base, a.rva, exceptions)
+        return ib.build(a.cfg, a.flow, a.frame, CALLING, WIDTHS, image_base, a.rva, exceptions, a.kept)
     except (ib.BuildRefusal, eh.EhError) as e:
         return Refusal("ir", NOT_REPRESENTED, e.reason)
 

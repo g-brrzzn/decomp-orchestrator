@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from recon.core.analysis.cfg import NORETURN, RETURN, TAIL, TAIL_INDIRECT, TRAP, UNRESOLVED, Cfg
-from recon.core.sem import CallTo, Get, Lifted, Put
+from recon.core.sem import CallTo, Const, Get, Lifted, Put
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,15 @@ class Effect:
     defs: frozenset[str]     # written
 
 
-def effect(i: Lifted, abi: Abi) -> Effect:
+def kept_by(i: Lifted, kept) -> frozenset[str]:
+    """What a direct call leaves as it was, by `kept(address)`; nothing for any other instruction or without `kept`."""
+    t = i.terminator
+    if kept is None or not isinstance(t, CallTo) or not isinstance(t.target, Const):
+        return frozenset()
+    return kept(t.target.value)
+
+
+def effect(i: Lifted, abi: Abi, kept=None) -> Effect:
     uses: set[str] = set()
     defs: set[str] = set()
     for s in i.stmts:
@@ -49,7 +57,7 @@ def effect(i: Lifted, abi: Abi) -> Effect:
             defs.add(s.loc.name)
     if isinstance(i.terminator, CallTo):
         uses |= abi.arguments - defs
-        defs |= abi.clobbered
+        defs |= abi.clobbered - kept_by(i, kept)
     return Effect(frozenset(uses), frozenset(defs))
 
 
@@ -82,9 +90,10 @@ def live_at_exit(kind: str, abi: Abi) -> frozenset[str]:
     return frozenset()
 
 
-def solve(cfg: Cfg, abi: Abi) -> Flow:
+def solve(cfg: Cfg, abi: Abi, kept=None) -> Flow:
+    """`kept(address)`: the locations a call of the function at that address leaves as they were (`x64_msvc/writes.py`)."""
     n = len(cfg.blocks)
-    effects = [[effect(i, abi) for i in b.insns] for b in cfg.blocks]
+    effects = [[effect(i, abi, kept) for i in b.insns] for b in cfg.blocks]
     every = sorted({x for es in effects for e in es for x in e.uses | e.defs} | abi.live_at_return | abi.arguments)
     exit_live = []
     for b in cfg.blocks:

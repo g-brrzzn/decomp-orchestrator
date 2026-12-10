@@ -182,7 +182,7 @@ def really_used(fn: Fn, own: Callable[[Arg, str], bool]) -> set[int]:
 def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[int, Signature]:
     """For each value a call jumps through (a virtual call, a function pointer), what the call site shows of its signature:
     arguments up to the last location the caller sets with a value of its own (one it merely passes on below that counts
-    too), and a result where the caller reads one. For the signature of the function that makes the call; the call itself
+    too, but not what an earlier call left: the arguments stop before that), and a result where the caller reads one. For the signature of the function that makes the call; the call itself
     is still written only when its target is known.
 
     A tail jump through a value shows nothing: what it passes on is whatever the function was given, and its result is the
@@ -195,6 +195,7 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
     d = {v: o for v, (_b, o) in fn.defining().items()}
     own = caller_set(fn, conv, d)
     used = really_used(fn, own)
+    given = {v for _n, v in fn.params}
 
     def width(v: Arg) -> int:
         return computed_width(fn, d, v)
@@ -208,6 +209,12 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
             # a location that holds the pointer called through is where the compiler kept it, not an argument
             have = {n: v for n, v in have.items() if v != o.args[0]}
             last = max((k for k, (i_loc, f_loc) in enumerate(conv.slots) if (i_loc in have and own(have[i_loc], i_loc)) or (f_loc in have and own(have[f_loc], f_loc))), default=-1)
+            # below the last, a position that holds neither a value of the caller's own nor one it was given (what an
+            # earlier call left there) is no argument, and none after it is: a call that passes one sets it
+            for k, (i_loc, f_loc) in enumerate(conv.slots[: last + 1]):
+                if not any(n in have and (own(have[n], n) or have[n] in given) for n in (i_loc, f_loc)):
+                    last = k - 1
+                    break
             slots = []
             for i_loc, f_loc in conv.slots[: last + 1]:
                 if i_loc in have and own(have[i_loc], i_loc):

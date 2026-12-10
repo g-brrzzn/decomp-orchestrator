@@ -63,7 +63,7 @@ ANALYSIS_CODE = ("core", "adapters/x64_msvc", "adapters/skyrim/pack.py", "adapte
 #: without following their imports
 NORMAL_ROOTS = ("recon.adapters.skyrim.normal", "recon.adapters.x64_msvc.program", "recon.adapters.x64_msvc.unwind",
                 "recon.adapters.x64_msvc.validate", "recon.adapters.x64_msvc.abi", "recon.core.ir.passes", "recon.core.ir.validate",
-                "recon.adapters.skyrim.image")
+                "recon.adapters.skyrim.image", "recon.adapters.x64_msvc.writes")
 NORMAL_FILES = ("adapters/x64_msvc/lift_coverage.json", "__init__.py")
 #: the module that reads what a normal form shows of its calls (the functions it calls, its call sites): with the normal
 #: form's code, what those facts are filed under, so that a change of it reads them again and keeps the normal forms

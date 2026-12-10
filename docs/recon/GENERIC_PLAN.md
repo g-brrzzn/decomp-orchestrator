@@ -112,6 +112,25 @@ stop at their next blocker, and Lua's cascade waits on two roots found since:
   are known from its code: a call should clobber only those. 235 Lua functions wait on this.
 - `PARAMETER_IN_TWO_LOCATIONS` in Lua's number comparisons (`LTnum`, `LEnum`), 228 functions.
 
+Done after G5 (the roots it found):
+
+- What a call leaves as it was (`x64_msvc/writes.py`): the volatile registers a function of the image may change are
+  what every function it reaches by calls writes (the least fixed point, so recursion adds nothing); a direct call
+  changes only those, in the dataflow, the frame and the IR. The result registers are never kept (a value left in `rax`
+  across a call of a `void` function would read as a result). A normal form's key covers its callees' kept registers.
+- A callee whose own code leaves its result open (returns, or leaves the value it stored) records the reading if it
+  returns; a caller that really uses that location after the call takes it.
+- A reading of the results that contradicts the code (`PARAMETER_IN_TWO_LOCATIONS`) gives way to the next one as well
+  supported (`LEnum`, `LTnum`: an integer, not a floating result).
+- A call site's arguments stop before a position that holds what an earlier call left.
+
+Measured: 502 byte-matched (+2, none lost), 11.0% of bytes. Lua's leaf roots are gone; what holds Lua now is its
+94-function cycle (the interpreter's recursion). `_fixpoint` starts every member at "no parameters, a 64-bit result";
+early rounds read some members wrongly (`luaG_runerror` with four parameters before it is read as variadic), their
+callers then fail, and an unknown member is absorbing, so one transient failure leaves the whole cycle unknown. Next:
+a fixpoint in which a member that fails keeps its last reading until the round settles, and failures caused only by
+other members' assumed signatures are retried, not final.
+
 ### G6. Mismatch-directed search (byte-match frontier)
 
 Classify every compiled-but-different candidate by what differs (register choice, block order, branch polarity,

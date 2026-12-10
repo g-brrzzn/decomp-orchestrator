@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from recon.core.analysis.cfg import RETURN, TAIL, TAIL_INDIRECT, Cfg
-from recon.core.analysis.dataflow import Abi
+from recon.core.analysis.dataflow import Abi, kept_by
 from recon.core.evaluate import UNDEF, apply
 from recon.core.sem import Atom, BlockCopy, BlockFill, CallTo, Const, Get, Let, Lifted, Load, Put, Store
 
@@ -101,6 +101,8 @@ COMPARE = frozenset({"eq", "ne", "ult", "ule", "slt", "sle"})
 
 
 class _Run:
+    kept = None                          # see `analyse`
+
     def __init__(self, cfg: Cfg, abi: Abi, widths: dict[str, int]) -> None:
         self.cfg, self.abi = cfg, abi
         self.bits = 8 * abi.word
@@ -321,7 +323,8 @@ class _Run:
             self.escapes(v, st)  # it may be a stack argument
         st.crossed = frozenset(k for k in st.slots if k < 0)
         st.locs[abi.stack] = Sym(abi.stack, (sp + abi.word) & self.mask, self.bits)
-        for n in abi.clobbered:
+        left = kept_by(i, self.kept)
+        for n in abi.clobbered - left:
             # a callee that was given a frame address may return it
             st.locs[n] = self.derived if st.escaped and n in abi.results else TOP
         if st.escaped:
@@ -384,9 +387,11 @@ class _Run:
                     raise FrameError("preserved-register-not-restored")
 
 
-def analyse(cfg: Cfg, abi: Abi, widths: dict[str, int]) -> Frame:
-    """The frame, or FrameError. `widths` names every location that has an entry value, with its width."""
-    return _Run(cfg, abi, widths).go()
+def analyse(cfg: Cfg, abi: Abi, widths: dict[str, int], kept=None) -> Frame:
+    """The frame, or FrameError. `widths` names every location that has an entry value, with its width; `kept(address)`: the locations a call of the function at that address leaves as they were (`x64_msvc/writes.py`)."""
+    r = _Run(cfg, abi, widths)
+    r.kept = kept
+    return r.go()
 
 
 __all__ = ["Access", "Frame", "FrameError", "Sym", "TOP", "analyse"]

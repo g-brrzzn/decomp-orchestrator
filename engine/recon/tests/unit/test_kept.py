@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What a call leaves as it was: the volatile registers a function of the image may change, read off its code and its
+callees' (`x64_msvc/writes.py`), and a caller that keeps a value in one of the others across the call. And what a call
+leaves where its result goes: a callee whose own code leaves open whether it returns is read as returning by a caller
+that uses what it leaves there; a reading of the results that contradicts the code gives way to one as well supported."""
+import pytest
+
+pytest.importorskip("iced_x86", reason="needs the private venv (engine/recon/scripts/setup-venv.sh)")
+
+import asm as T  # noqa: E402
+from asm import BASE, Asm, C, I, R, mem  # noqa: E402
+
+from recon.adapters.x64_msvc import program as pg  # noqa: E402
+from recon.adapters.x64_msvc.abi import CALLING, SOURCE  # noqa: E402
+from recon.adapters.x64_msvc.writes import REGISTERS, Writes  # noqa: E402
+from recon.core.inference.signature import INT, NotReconstructed, Slot  # noqa: E402
+from recon.core.ir import passes, validate  # noqa: E402
+from recon.core.synthesis import candidates as cd  # noqa: E402
+
+
+def image(*fns: Asm):
+    code = {f.rva: f.assemble()[0] for f in fns}
+
+    def read(rva: int, n: int) -> bytes:
+        return code[rva][:n]
+
+    return Writes(read, lambda rva: len(code[rva]) if rva in code else None, BASE), code
+
+
+def program(*fns: Asm, kept: bool) -> cd.Program:
+    writes, code = image(*fns)
+
+    def normal(at: int):
+        rva = at - BASE
+        if rva not in code:
+            raise NotReconstructed("NO_SUCH_FUNCTION")
+        a = pg.analyse(code[rva], rva, BASE, None, None, (lambda t: writes.kept(t - BASE)) if kept else None)
+        assert isinstance(a, pg.Analysis), a
+        return validate.require(validate.admit(passes.normalise(pg.to_ir(a, BASE), CALLING), CALLING))
+
+    return cd.Program(normal, SOURCE, CALLING, BASE, lambda at, n: None, lambda a, w: None, lambda at: None)
+
+
+def leaf() -> Asm:
+    """f(p): returns *p, changing rax only."""
+    return Asm(0x6000)(T.load(R.RAX, mem(R.RCX)))(T.ret())
+
+
+def keeper() -> Asm:
+    """g(p): keeps p in r10 across a call of f, then returns *(p + 8)."""
+    g = Asm(0x3000)(T.mov_rr(R.R10, R.RCX))(T.sub_rsp(40))
+    g.branch(C.CALL_REL32_64, 0x6000)
+    return g(T.load(R.RAX, mem(R.R10, 8)))(T.add_rsp(40))(T.ret())
+
+
+def test_a_function_changes_the_registers_it_writes_and_its_callees_change():
+    writes, _code = image(leaf(), keeper())
+    assert writes.changed(0x6000) == {"rax"}
+    assert writes.changed(0x3000) == {"rax", "r10"}             # its own, and the callee's
+    assert "r10" in writes.kept(0x6000) and "rax" not in writes.kept(0x6000)
+    assert writes.kept(0x6000).isdisjoint({"rax", "xmm0"}) and "xmm0" not in writes.changed(0x6000)   # results: never kept
+
+
+def test_what_is_not_read_off_code_changes_every_volatile_register():
+    far = Asm(0x3000)(T.sub_rsp(40))
+    far.branch(C.CALL_REL32_64, 0x9000)                          # a callee with no extent: an import, nothing known
+    far(T.add_rsp(40))(T.ret())
+    writes, _code = image(far)
+    assert writes.changed(0x3000) == REGISTERS and writes.kept(0x3000) == frozenset()
+
+
+def test_a_recursion_changes_only_what_its_functions_write():
+    loop = Asm(0x4000)(T.load(R.RAX, mem(R.RCX)))                 # f calls itself and g, g calls f: rax and rdx, no more
+    loop.branch(C.CALL_REL32_64, 0x4000)
+    loop.branch(C.CALL_REL32_64, 0x4100)
+    loop(T.ret())
+    other = Asm(0x4100)(T.load(R.RDX, mem(R.RCX)))
+    other.branch(C.CALL_REL32_64, 0x4000)
+    other(T.ret())
+    writes, _code = image(loop, other)
+    assert writes.changed(0x4000) == writes.changed(0x4100) == {"rax", "rdx"}
+
+
+def test_a_value_kept_in_a_volatile_register_the_callee_leaves_alone_is_read_after_the_call():
+    assert program(leaf(), keeper(), kept=False).signature(BASE + 0x3000) is None     # the convention alone: r10 is gone
+    s = program(leaf(), keeper(), kept=True).signature(BASE + 0x3000)
+    assert s is not None and s.params == (Slot(INT, 64),) and s.result == Slot(INT, 64)
+
+
+def test_a_caller_that_uses_what_a_callee_may_return_reads_the_callee_as_returning_it():
+    h = Asm(0x6000)(I.create_reg_mem(C.MOV_R32_RM32, R.EAX, mem(R.RCX)))(I.create_mem_reg(C.MOV_RM32_R32, mem(R.RCX, 4), R.EAX))(T.ret())
+    g = Asm(0x3000)(T.sub_rsp(40))                              # h(p) loads *p into eax and stores it too: a result, or left
+    g.branch(C.CALL_REL32_64, 0x6000)
+    g(I.create_reg_i32(C.ADD_RM32_IMM8, R.EAX, 1))(T.add_rsp(40))(T.ret())   # g computes with it: to g, h returns it
+    p = program(h, g, kept=False)
+    s = p.signature(BASE + 0x6000)
+    assert s is not None and s.result is None and ("or-result", "i:32") in s.evidence
+    s = p.signature(BASE + 0x3000)
+    assert s is not None and s.result == Slot(INT, 32)
+
+
+def test_a_reading_of_the_results_that_contradicts_the_code_gives_way_to_one_as_well_supported():
+    f = Asm(0x5000)(I.create_mem_i32(C.CMP_RM32_IMM8, mem(R.RCX), 0))
+    f.branch(C.JE_REL8_64, "L")
+    f(I.create_reg_mem(C.MOV_R32_RM32, R.EAX, mem(R.RCX)))(T.ret())        # xmm0 here is what f was given
+    f.label("L")(I.create_reg_mem(C.CVTSI2SD_XMM_RM64, R.XMM0, mem(R.RCX, 8)))(I.create_reg_i32(C.MOV_R32_IMM32, R.EAX, 1))(T.ret())
+    p = program(f, kept=False)
+    first, second = p._results(BASE + 0x5000)[:2]
+    assert first[0].kind == "f" and first[1] == second[1]       # a floating result first, as well supported as the integer
+    s = p.signature(BASE + 0x5000)                              # which would take position 0 in rcx and in xmm0
+    assert s is not None and s.params == (Slot(INT, 64),) and s.result == Slot(INT, 32)

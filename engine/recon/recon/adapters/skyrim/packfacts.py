@@ -91,7 +91,27 @@ class PackFacts:
         n = self.extent(rva)
         if n is None:
             raise NotReconstructed("NOT_A_FUNCTION_OF_THE_PACK")
-        return normal_form(self.image, self.validated, rva, n)
+        return normal_form(self.image, self.validated, rva, n, self.kept)
+
+    def kept(self, at: int) -> frozenset[str]:
+        """The volatile registers a call of the function at `at` leaves as they were, read off its code and its callees'."""
+        if getattr(self, "_writes", None) is None:
+            from recon.adapters.x64_msvc.writes import Writes
+            self._writes = Writes(self.image.read, self.extent, self.image.image_base)
+        return self._writes.kept(at - self.image.image_base)
+
+    def _kept_of_callees(self, rva: int, n: int) -> str:
+        """A digest of what the functions the code at `rva` calls directly leave as they were, when any leaves anything."""
+        from recon.adapters.x64_msvc.decode import _iced
+        ix = _iced()
+        base = self.image.image_base
+        rows = []
+        for i in ix.Decoder(64, self.image.read(rva, n), ip=base + rva):
+            if i.flow_control == ix.FlowControl.CALL:
+                k = self.kept(i.near_branch_target)
+                if k:
+                    rows.append((i.near_branch_target - base, sorted(k)))
+        return hashlib.sha256(repr(sorted(rows)).encode()).hexdigest()[:16] if rows else ""
 
     def constant(self, at: int, width: int) -> int | None:
         rva = at - self.image.image_base
@@ -165,10 +185,14 @@ class PackFacts:
                              extra=(self.imports_digest(),))
 
     def key(self, at: int) -> str | None:
-        """What the normal form at `at` depends on within the namespace: where its extent starts and how long it is."""
+        """What the normal form at `at` depends on within the namespace: where its extent starts and how long it is, and
+        what its direct callees leave as it was (read off their code)."""
         rva = at - self.image.image_base
         n = self.extent(rva)
-        return None if n is None else f"{rva:x}:{n}"
+        if n is None:
+            return None
+        more = self._kept_of_callees(rva, n)        # the normal form keeps what a callee leaves as it was
+        return f"{rva:x}:{n}" + (f":{more}" if more else "")
 
     def functions(self) -> list[int]:
         return [self.image.image_base + rva for rva in sorted(self.size)]

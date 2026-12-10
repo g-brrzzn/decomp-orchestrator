@@ -53,7 +53,8 @@ All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the fir
 | + import thunks as functions, leaf tail-jump chains | 480 (24.2%) | 41.1% | 8.1% | 495 | 285 |
 | + calls through values written through function pointers (G2), functions from the image alone | 490 (24.7%) | 43.5% | 9.4% | 573 | 25 |
 | + overloaded imports declared from C, variadic functions and their calls, tail jumps through values with arguments (G3) | 500 (25.2%) | 45.3% | 10.8% | 451 | 20 |
-| + switches read from the whole graph, switch leaves found, the `setjmp` intrinsic's import (G5) | **500 (25.2%)** | **45.3%** | **10.8%** | 445 | 20 |
+| + switches read from the whole graph, switch leaves found, the `setjmp` intrinsic's import (G5) | 500 (25.2%) | 45.3% | 10.8% | 445 | 20 |
+| + what a call leaves as it was (callee-specific clobbers), a callee's open result taken by the caller that uses it | **502 (25.3%)** | **46.0%** | **11.0%** | 397 | 20 |
 
 No function byte-matched by an earlier engine was lost at any step.
 

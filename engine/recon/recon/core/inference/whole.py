@@ -44,6 +44,29 @@ STATS = ("normal_computed", "normal_loaded", "normal_refused", "normal_evicted",
          "readings_filed", "sigkey_loaded", "attempts_loaded")
 
 
+#: evidence of a signature whose own code leaves open whether it returns: the reading if it does ("kind:width"), which a
+#: caller that really uses what the call leaves in that place takes (`Program._resolver`)
+OR_RESULT = "or-result"
+#: refusals of a reading of a function's results that say the reading contradicts its code, not that the code is beyond
+#: the engine
+CONTRADICTED = frozenset({"PARAMETER_IN_TWO_LOCATIONS"})
+
+
+def _results_used(fn: Fn, conv) -> set[tuple[int, str]]:
+    """(callee address, location) of each result location a direct call leaves that the function really uses (D-069)."""
+    from recon.core.inference.sites import caller_set, really_used
+
+    d = {v: o for v, (_b, o) in fn.defining().items()}
+    used = really_used(fn, caller_set(fn, conv, d))
+    out: set[tuple[int, str]] = set()
+    for _b, o in fn.ops():
+        if o.kind == "call" and isinstance(o.args[0], Const):
+            for name, v in zip(o.attr("defs") or (), o.defs):
+                if v in used:
+                    out.add((o.args[0].value, name))
+    return out
+
+
 class Program:
     """The functions of an image, by absolute address, as far as they have been needed.
 
@@ -466,10 +489,31 @@ class Program:
         try:
             s = self._infer(at)
         except NotReconstructed as e:
-            self._why[at] = e.code
-            return None
+            s = self._equally_supported(at, e)
+            if s is None:
+                self._why[at] = e.code
+                return None
         self._why.pop(at, None)
         return s
+
+    def _equally_supported(self, at: int, refused: NotReconstructed) -> Signature | None:
+        """When the reading of the results best supported contradicts the function's own code (it would take one
+        position's parameter in both of its locations: a floating result read where the code left an entry value no
+        parameter can be), the next reading as well supported that the code bears out; None when there is none."""
+        if refused.code not in CONTRADICTED:
+            return None
+        try:
+            readings = self._results(at)
+        except NotReconstructed:
+            return None
+        for k in range(1, len(readings)):
+            if readings[k][1] != readings[0][1]:
+                break
+            try:
+                return self._infer(at, k)
+            except NotReconstructed:
+                continue
+        return None
 
     def _resolver(self, fn: Fn) -> tuple[Callable[[Arg], Signature | None], dict]:
         """How `fn`'s calls are read: a direct callee by its signature; a call through a value read from a slot that holds
@@ -487,9 +531,21 @@ class Program:
                 if sig is not None:
                     imported[v] = sig
 
+        used: set[int] | None = None
+
         def resolve(t: Arg) -> Signature | None:
+            nonlocal used
             if isinstance(t, Const):
-                return self.callee(t)
+                s = self.callee(t)
+                other = dict(s.evidence).get(OR_RESULT) if s is not None and s.result is None else None
+                if other is not None:
+                    if used is None:
+                        used = _results_used(fn, self.conv)
+                    kind, width = other.split(":")
+                    slot = Slot(kind, int(width))
+                    if (t.value, self.conv.result(kind)) in used:
+                        return Signature(s.params, slot, (*s.evidence, ("result", "CALLER")))
+                return s
             return imported.get(t) or through.get(t)  # type: ignore[arg-type]
         return resolve, through
 
@@ -512,14 +568,17 @@ class Program:
             if k >= len(results):
                 raise NotReconstructed("RESULT_READING_ABSENT")
             result, why = results[k]
+            # the function's own code leaves open whether it returns: a caller that uses what it leaves is the evidence
+            other = next((r for r, _w in results[k + 1:] if r is not None), None) if result is None and why is sg.Evidence.AMBIGUOUS else None
+            more = ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else ()
             try:
                 _low, slots = lw.lower(fn, self.conv, self.abi, resolve, result, signature_only=True)
             except lw.Variadic as e:
                 # its fixed parameters; each call's further arguments come from that call's site (`variadic_site`)
-                return Signature(e.slots, result, (("result", why.value), VARIADIC))
+                return Signature(e.slots, result, (("result", why.value), VARIADIC, *more))
         finally:
             self._inferring -= 1
-        return Signature(slots, result, (("result", why.value),) + ((("indirect-calls", "SITE"),) if through else ()))
+        return Signature(slots, result, (("result", why.value),) + ((("indirect-calls", "SITE"),) if through else ()) + more)
 
     # -- what is left open --------------------------------------------------------------------------
     def alternatives(self, at: int) -> tuple[Signature, ...]:

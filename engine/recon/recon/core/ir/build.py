@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from recon.core import sem
 from recon.core.analysis import cfg as cf
 from recon.core.analysis import graph
-from recon.core.analysis.dataflow import Abi, Flow
+from recon.core.analysis.dataflow import Abi, Flow, kept_by
 from recon.core.analysis.frame import Frame
 from recon.core.ir import memory as mm
 from recon.core.ir.model import EFFECTS, FRAME, FRAME_REGION, OTHER, Arg, Block, Const, Fn, Mem, Observation, Op, Phi, Region, Term
@@ -76,6 +76,8 @@ _DEAD = object()
 
 
 class _Builder:
+    kept = None                          # see `build`
+
     def __init__(self, g: cf.Cfg, flow: Flow, frame: Frame, abi: Abi, widths: dict[str, int], base: int, rva: int, eh: Unwinding | None = None) -> None:
         self.eh = eh
         self.states = dict(eh.at) if eh is not None else {}
@@ -224,8 +226,8 @@ class _Builder:
             attrs["state"] = self.states[i.end]
         op = _Op("call", [], [target, *(self.read(state, n) for n in names)], attrs, (i.rva,), sp=height)
         blk.ops.append(op)
-        for n in abi.clobbered:
-            state[n] = _Left(op, n)
+        for n in abi.clobbered - kept_by(i, self.kept):
+            state[n] = _Left(op, n)              # what the callee is known to leave as it was keeps its value
 
     # -- the function ---------------------------------------------------------------------------
     def go(self) -> Fn:
@@ -627,11 +629,14 @@ def _settle_once(fn: Fn, abi: Abi) -> Fn:
     return thread_with(fn, planned, abi, tuple(sorted(assumed)))
 
 
-def build(g: cf.Cfg, flow: Flow, frame: Frame | None, abi: Abi, widths: dict[str, int], base: int, rva: int, eh: Unwinding | None = None) -> Fn:
-    """The IR, or BuildRefusal. `eh`: what exceptions do in the function, when it has a handler."""
+def build(g: cf.Cfg, flow: Flow, frame: Frame | None, abi: Abi, widths: dict[str, int], base: int, rva: int, eh: Unwinding | None = None,
+          kept=None) -> Fn:
+    """The IR, or BuildRefusal. `eh`: what exceptions do in the function, when it has a handler; `kept(address)`: the locations a call of the function at that address leaves as they were (`x64_msvc/writes.py`)."""
     if frame is None:
         raise BuildRefusal("no-frame")
-    return _Builder(g, flow, frame, abi, widths, base, rva, eh).go()
+    b = _Builder(g, flow, frame, abi, widths, base, rva, eh)
+    b.kept = kept
+    return b.go()
 
 
 __all__ = ["ARRIVAL", "BuildRefusal", "OTHER", "Unwinding", "build", "cleans", "settle_memory", "simplify_phis", "substitute", "thread_with"]
