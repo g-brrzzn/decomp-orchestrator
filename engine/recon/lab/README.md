@@ -47,7 +47,7 @@ A `run` works through all its projects from one queue: each project's whole-prog
 longest first by what they took last time.
 
 All nine projects, 2,825 functions, 11 processes on a 12-thread desktop computer, nothing kept from earlier (`--fresh`): 19 min 29 s at
-`264447b`. The measurement before it, with a queue for each project and the check as it was, took about 48 minutes.
+`264447b`, and 16 min 24 s at `755577d` with what earlier runs had learnt. The measurement before these, with a queue for each project and the check as it was, took about 48 minutes.
 
 ```sh
 python lab/lab.py quick --data D --upstream E:\sd --jobs 8 [--sample 40] [--slowest 20] [--held-out]
