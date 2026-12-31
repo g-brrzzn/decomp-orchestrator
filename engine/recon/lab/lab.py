@@ -51,14 +51,15 @@ def say(*a) -> None:
     print(*a, file=sys.stderr, flush=True)
 
 
-def projects(names: list[str] | None) -> list[dict]:
+def projects(names: list[str] | None, held_out: bool = False) -> list[dict]:
+    """Those named, else every project of the set: the ones the engine is developed on, or the ones held out."""
     ps = json.loads(CORPUS.read_text(encoding="utf-8"))["projects"]
     if names:
         unknown = set(names) - {p["name"] for p in ps}
         if unknown:
             raise SystemExit(f"unknown project: {', '.join(sorted(unknown))}")
-        ps = [p for p in ps if p["name"] in names]
-    return ps
+        return [p for p in ps if p["name"] in names]
+    return [p for p in ps if bool(p.get("held_out")) == held_out]
 
 
 def toolchain(upstream: Path):
@@ -70,15 +71,25 @@ def toolchain(upstream: Path):
 
 # ------------------------------------------------------------------------------------------------------------- fetch
 
-def fetch(p: dict, data: Path) -> Path:
+def _tarball(p: dict, where: Path | None) -> bytes:
+    """The project's tarball: a file of `where` with the pinned digest (a package manager's cache, say), else fetched."""
+    for f in sorted(where.glob(p["tarball"])) if where is not None and "tarball" in p else ():
+        blob = f.read_bytes()
+        if hashlib.sha256(blob).hexdigest() == p["sha256"]:
+            say(f"[{p['name']}] using {f.name}")
+            return blob
+    say(f"[{p['name']}] fetching {p['url']}")
+    req = urllib.request.Request(p["url"], headers={"User-Agent": "recon-lab"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return r.read()
+
+
+def fetch(p: dict, data: Path, tarballs: Path | None = None) -> Path:
     """The project's source tree under data/src/<name>, from its pinned tarball (extracted with tarfile's data filter)."""
     dest = data / "src" / p["name"]
     if (dest / ".fetched").is_file():
         return dest
-    say(f"[{p['name']}] fetching {p['url']}")
-    req = urllib.request.Request(p["url"], headers={"User-Agent": "recon-lab"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        blob = r.read()
+    blob = _tarball(p, tarballs)
     digest = hashlib.sha256(blob).hexdigest()
     if p.get("sha256") and p["sha256"] != digest:
         raise SystemExit(f"[{p['name']}] tarball sha256 {digest} is not the pinned {p['sha256']}")
@@ -122,8 +133,8 @@ def sizes_of(objs: list[Path]) -> dict[str, tuple[int, str]]:
     return out
 
 
-def build(p: dict, data: Path, upstream: Path) -> dict:
-    src = fetch(p, data)
+def build(p: dict, data: Path, upstream: Path, tarballs: Path | None = None) -> dict:
+    src = fetch(p, data, tarballs)
     tool, rec = toolchain(upstream)
     sys.path[:0] = [str(upstream / "tools")]
     work = data / "build" / p["name"]
@@ -144,7 +155,7 @@ def build(p: dict, data: Path, upstream: Path) -> dict:
     for f in files:
         rel = f.relative_to(src).as_posix()
         obj = work / (re.sub(r"[^A-Za-z0-9]+", "_", rel) + ".obj")
-        code, out = tool.run("cl", [*rec["flags"], *lang, *incs, *defs, f"/Fo{obj}", str(f)], work, timeout=600)
+        code, out = tool.run("cl", [*rec["flags"], *p.get("flags", []), *lang, *incs, *defs, f"/Fo{obj}", str(f)], work, timeout=600)
         if code:
             failed += 1
             say(f"[{p['name']}] does not compile: {rel}\n{out[-1500:]}")
@@ -223,11 +234,19 @@ def stripped_pack(p: dict, data: Path, upstream: Path) -> tuple[Path, dict]:
     return path.parent, found
 
 
+def sampled(rvas: list[int], n: int | None) -> list[int]:
+    """`n` of the functions, always the same ones of a project, or all of them."""
+    if n is None or n >= len(rvas):
+        return sorted(rvas)
+    return sorted(sorted(rvas, key=lambda r: hashlib.sha256(f"lab-sample-v1:{r}".encode()).digest())[:n])
+
+
 def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, sample: int | None, shard: int, timeout: int,
         stripped: bool = False) -> None:
     pack = data / "packs" / p["name"]
     truth = {int(k, 16): v for k, v in json.loads((data / "packs" / f"{p['name']}.truth.json").read_text()).items()}
-    rvas = sorted(r for r, t in truth.items() if max_bytes is None or t["size"] <= max_bytes)
+    # a project too large to measure whole says how many functions stand for it; chosen before any is found missing
+    rvas = sampled([r for r, t in truth.items() if max_bytes is None or t["size"] <= max_bytes], sample or p.get("sample"))
     sys.path.insert(0, str(ENGINE))
     missing: list[int] = []
     found: dict = {}
@@ -237,9 +256,6 @@ def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, s
         listed = {f["rva"]: f["size"] for f in json.loads((pack / "pack.json").read_text())["functions"]}
         missing = [r for r in rvas if listed.get(r) != truth[r]["size"]]
         rvas = [r for r in rvas if r not in missing]
-    if sample is not None and sample < len(rvas):
-        rvas = sorted(rvas, key=lambda r: hashlib.sha256(f"lab-sample-v1:{r}".encode()).digest())[:sample]
-        rvas.sort()
     stamp = time.strftime("%Y%m%d-%H%M%S")
     runs = data / ("runs-stripped" if stripped else "runs") / p["name"] / stamp
     chunks = [rvas[i:i + shard] for i in range(0, len(rvas), shard)]
@@ -248,7 +264,8 @@ def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, s
     t0 = time.monotonic()
     from recon.cli.decompile import analyse
     wrong = analyse(pack / "pack.json", upstream, upstream / RECIPE, upstream, runs / "analysis", runs / "knowledge.db", timeout)
-    say(f"[{p['name']}] analysed in {time.monotonic() - t0:.0f}s" + (f"; {wrong}" if wrong else ""))
+    analysed = time.monotonic() - t0
+    say(f"[{p['name']}] analysed in {analysed:.0f}s" + (f"; {wrong}" if wrong else ""))
     with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
         futs = [ex.submit(_shard, (pack, c, upstream, runs / f"s{i:04d}", timeout, runs / "knowledge.db")) for i, c in enumerate(chunks)]
         for k, f in enumerate(cf.as_completed(futs), 1):
@@ -267,6 +284,7 @@ def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, s
     (runs / "rows.json").write_text(json.dumps(sorted(rows, key=lambda r: int(r["rva"], 16)), indent=1))
     if stripped:
         (runs / "found.json").write_text(json.dumps(found, indent=1))
+    (runs / "meta.json").write_text(json.dumps({"wall_s": round(time.monotonic() - t0), "analysis_s": round(analysed), "jobs": jobs, "sample": sample or p.get("sample")}))
     latest = runs.parent / "latest.txt"
     latest.write_text(stamp)
     say(f"[{p['name']}] done in {time.monotonic() - t0:.0f}s")
@@ -300,6 +318,34 @@ def level_table(rows: list[dict]) -> dict:
     out["byte_matched_pct"] = {"functions": round(100 * n["BYTE_MATCHED"] / total, 1) if total else 0.0,
                                "bytes": round(100 * b["BYTE_MATCHED"] / total_b, 1) if total_b else 0.0}
     return out
+
+
+def last_rows(p: dict, data: Path, mapped: bool, until: str | None) -> tuple[str, list[dict]]:
+    """(time stamp, rows) of the project's last finished run that began at or before `until`, if given."""
+    runs = data / ("runs" if mapped else "runs-stripped") / p["name"]
+    done = [d for d in sorted(runs.glob("2*")) if (d / "rows.json").is_file() and (until is None or d.name <= until)]
+    if not done:
+        raise SystemExit(f"[{p['name']}] has no finished run")
+    rows = json.loads((done[-1] / "rows.json").read_text())
+    if p.get("sample"):              # only the functions of the project's own sample, whatever the run was asked for
+        truth = json.loads((data / "packs" / f"{p['name']}.truth.json").read_text())
+        asked = set(sampled([int(k, 16) for k in truth], p["sample"]))
+        rows = [r for r in rows if int(r["rva"], 16) in asked]
+    return done[-1].name, rows
+
+
+def record(names: list[str] | None, data: Path, engine: str, label: str, held_out: bool, runs: str | None, mapped: bool = False) -> None:
+    """Add the last runs of the set's projects (or those that began at or before `runs`) to the history: the stripped ones, or
+    `mapped`, those given the map's list of functions."""
+    import history
+
+    per, when = {}, ""
+    for p in projects(names, held_out):
+        stamp, rows = last_rows(p, data, mapped, runs)
+        per[p["name"]] = history.measure(rows)
+        when = max(when, stamp)
+    history.record({"measured": f"{when[:4]}-{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}", "engine": engine, "label": label,
+                    "set": "held-out" if held_out else "tuned", "functions_from": "map" if mapped else "image", "projects": per})
 
 
 def report(names: list[str] | None, data: Path, stripped: bool = False) -> dict:
@@ -410,7 +456,7 @@ def markdown(rep: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=("build", "run", "report", "all", "why"))
+    ap.add_argument("command", choices=("build", "run", "report", "all", "why", "record"))
     ap.add_argument("--data", required=True, type=Path)
     ap.add_argument("--upstream", type=Path)
     ap.add_argument("--project", action="append")
@@ -420,20 +466,32 @@ def main() -> int:
     ap.add_argument("--shard", type=int, default=16)
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per shard")
     ap.add_argument("--stripped", action="store_true", help="find the functions from the image alone, as `recon decompile` does, not from the map")
+    ap.add_argument("--held-out", action="store_true", help="the projects held out, instead of those the engine is developed on")
+    ap.add_argument("--tarballs", type=Path, help="a directory that may hold the pinned tarballs already (used only when their digest is the pinned one)")
+    ap.add_argument("--engine", help="with record: the commit measured")
+    ap.add_argument("--label", help="with record: what changed, in a few words")
+    ap.add_argument("--mapped", action="store_true", help="with record: runs given the map's functions (an engine that cannot find them itself)")
+    ap.add_argument("--runs", help="with record: the last run to count, by its time stamp (default: the latest)")
     a = ap.parse_args()
+    if a.command == "record":
+        if not a.engine or not a.label:
+            ap.error("record needs --engine and --label")
+        record(a.project, a.data, a.engine, a.label, a.held_out, a.runs, a.mapped)
+        return 0
+    names = a.project or [p["name"] for p in projects(None, a.held_out)]
     if a.command in ("build", "run", "all") and not a.upstream:
         ap.error("--upstream is needed")
     a.data.mkdir(parents=True, exist_ok=True)
     if a.command in ("build", "all"):
-        for p in projects(a.project):
-            build(p, a.data, a.upstream)
+        for p in projects(names):
+            build(p, a.data, a.upstream, a.tarballs)
     if a.command in ("run", "all"):
-        for p in projects(a.project):
+        for p in projects(names):
             run(p, a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout, a.stripped)
     if a.command == "why":
-        why(a.project, a.data, a.upstream)
+        why(names, a.data, a.upstream)
     if a.command in ("report", "all"):
-        report(a.project, a.data, a.stripped)
+        report(names, a.data, a.stripped)
     return 0
 
 

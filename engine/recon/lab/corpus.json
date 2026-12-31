@@ -48,6 +48,52 @@
       "sources": ["src/pugixml.cpp"],
       "include": ["src"],
       "defines": ["_CRT_SECURE_NO_WARNINGS"]
+    },
+    {
+      "name": "zstd",
+      "held_out": true,
+      "language": "c",
+      "url": "https://static.crates.io/crates/zstd-sys/zstd-sys-2.1.2+zstd.1.5.7.crate",
+      "tarball": "zstd-sys-2.1.2*.crate",
+      "sha256": "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3",
+      "sources": ["zstd/lib/common/*.c", "zstd/lib/decompress/*.c"],
+      "include": ["zstd/lib"],
+      "defines": ["_CRT_SECURE_NO_WARNINGS", "ZSTD_DISABLE_ASM=1"]
+    },
+    {
+      "name": "blake3",
+      "held_out": true,
+      "language": "c",
+      "url": "https://static.crates.io/crates/blake3/blake3-1.8.5.crate",
+      "tarball": "blake3-1.8.5.crate",
+      "sha256": "0aa83c34e62843d924f905e0f5c866eb1dd6545fc4d719e803d9ba6030371fce",
+      "sources": ["c/blake3.c", "c/blake3_dispatch.c", "c/blake3_portable.c"],
+      "include": ["c"],
+      "defines": ["_CRT_SECURE_NO_WARNINGS", "BLAKE3_NO_SSE2", "BLAKE3_NO_SSE41", "BLAKE3_NO_AVX2", "BLAKE3_NO_AVX512"]
+    },
+    {
+      "name": "luau",
+      "held_out": true,
+      "language": "c++",
+      "url": "https://static.crates.io/crates/luau0-src/luau0-src-0.12.3+luau663.crate",
+      "tarball": "luau0-src-0.12.3*.crate",
+      "sha256": "76ae337c644bbf86a8d8e9ce3ee023311833d41741baf5e51acc31b37843aba1",
+      "sources": ["luau/Ast/src/*.cpp"],
+      "include": ["luau/Common/include", "luau/Ast/include"],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"],
+      "flags": ["/std:c++17"],
+      "sample": 400
+    },
+    {
+      "name": "sqlite",
+      "held_out": true,
+      "language": "c",
+      "url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.39.1.crate",
+      "tarball": "libsqlite3-sys-0.39.1.crate",
+      "sha256": "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3",
+      "sources": ["sqlite3/sqlite3.c"],
+      "include": ["sqlite3"],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"]
     }
   ]
 }

@@ -39,7 +39,28 @@ python lab/lab.py report --data D                                   # report.md 
 `--stripped` (with `run` and `report`) gives the engine the functions it finds in the image alone, as `recon decompile`
 does, instead of the map's list: the same functions are measured, and one not found (or found with another extent) counts
 as `NONE NOT_FOUND`. Its report is `report-stripped.md`.
-`D` is a directory outside this repository; nothing the lab writes is committed.
+`D` is a directory outside this repository; of what the lab writes only the history below is committed.
+
+### Two sets of projects
+
+The five projects of the measurements below are the ones the engine is developed on: what stops their functions decides
+the next step. Those marked `held_out` in `corpus.json` are measured with `--held-out` and are not looked at to decide a
+change, so they say what to expect of an executable the engine has not seen. A project with `sample` is measured on that
+many functions. The lab knows a function by a linker's name, so a `static` function is not measured on its own: in
+sqlite, which is one file, that leaves the functions of its interface.
+
+`--tarballs DIR` lets `build` take a pinned tarball from a directory that already holds it (a cargo cache, say); a file
+whose digest is not the pinned one is not used.
+
+### The history
+
+```sh
+python lab/lab.py record --data D --engine COMMIT --label "what changed" [--held-out] [--runs STAMP]
+```
+
+adds the last finished `--stripped` runs to [`history.json`](history.json) and writes
+[`PROGRESS.md`](../../../docs/recon/PROGRESS.md) again: gains, results by project and size, what is left, and worker
+time. Every measured step is recorded this way, in the commit of the step or right after it.
 
 ## Measurements
 
@@ -55,10 +76,12 @@ All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the fir
 | + overloaded imports declared from C, variadic functions and their calls, tail jumps through values with arguments (G3) | 500 (25.2%) | 45.3% | 10.8% | 451 | 20 |
 | + switches read from the whole graph, switch leaves found, the `setjmp` intrinsic's import (G5) | 500 (25.2%) | 45.3% | 10.8% | 445 | 20 |
 | + what a call leaves as it was (callee-specific clobbers), a callee's open result taken by the caller that uses it | 502 (25.3%) | 46.0% | 11.0% | 397 | 20 |
-| + a cycle's members keep their last reading until it settles, open and wider results taken by the callers that use them | 533 (26.8%) | 50.3% | 13.4% | 137 | 20 |
+| + a cycle's members keep their last reading until it settles, open and wider results taken by the callers that use them | 533 (26.8%) | 50.3% | 13.3% | 137 | 20 |
 | + arguments and objects of the frame (G4), `switch`, addresses as objects, casts where no member fits, results nothing else uses | **969 (48.8%)** | **93.9%** | **74.3%** | 21 | 22 |
 
-No function byte-matched by an earlier engine was lost at any step. A run analyses the whole program once, into a store
+Up to `7a2f884` no step lost a function an earlier one had byte-matched. `a3e3c00` lost three that `7a2f884` had (none that
+an engine before it had): a small field returned as an `int` was read as a byte, so a caller that used the whole of it
+had no signature, and its own callers passed it one argument less. The history counts such losses at every step. A run analyses the whole program once, into a store
 every shard reads.
 
 With `--stripped` (functions from the image alone, as `recon decompile` finds them) the last row is the same: 1,983 of

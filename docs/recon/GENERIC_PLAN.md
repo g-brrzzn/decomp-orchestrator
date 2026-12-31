@@ -94,7 +94,7 @@ Done after that (Lua's cycle):
 - A variadic call's arguments stop before a position that holds what an earlier call left.
 
 Measured: the 94 functions of the cycle all have signatures (Lua: 113 -> 334 of 348). 502 -> 533 byte-matched, 11.0% ->
-13.4% of bytes.
+13.3% of bytes.
 
 ### G4. Locals in memory (12% of bytes)
 
@@ -126,7 +126,7 @@ taken off or turned (`fabs`, `-x`), a constant alone and a byte computed as one 
 what the code says best, not a nearer one that returns something else. No execution check can see a result that a
 reading leaves out: decorated names in the lab's map are the measure of it.
 
-Measured, with the results above: 533 -> 969 byte-matched, 50.3% -> 93.9% of functions and 13.4% -> 74.3% of bytes with
+Measured, with the results above: 533 -> 969 byte-matched, 50.3% -> 93.9% of functions and 13.3% -> 74.3% of bytes with
 source; no function ended at a lower level than at `696bd63`. Of 794 functions with source whose decorated name says
 they return a value, 33 are still written `void` (18 of 480 at `696bd63`): `RayCast`, `set_value` (a truth value on some
 paths only) and structures returned through a pointer are the kinds.
@@ -134,6 +134,12 @@ paths only) and structures returned through a pointer are the kinds.
 What is left without source is 121 functions, a quarter of the bytes: `READS_A_LOCATION_NOBODY_SET` 23, `INDIRECT_CALL`
 22 (tail jumps that pass on what was given), `VECTOR_VALUE` 21, `CALLEE_SIGNATURE_UNKNOWN` 21. The byte-match frontier
 (G6) is now the larger one: 889 functions compile and differ.
+
+On projects held out (zstd, blake3, luau's parser, sqlite: 839 functions the engine was never looked at on), against
+upstream's engine `b471e66` on the same functions: byte-matched 306 -> 412, functions with source 41.1% -> 84.7%, bytes
+with source 3.7% -> 47.2%, no match lost. So an unseen executable gets about half its bytes, not three quarters.
+What stops it is first `CALLEE_SIGNATURE_UNKNOWN`. Two straight-line functions of 5 and 6.6 KB (blake3's compression) take
+about ten minutes or more; the larger was cut off there and counts as without source. All steps: [PROGRESS.md](PROGRESS.md).
 
 ### G5. Switch tables (7% of bytes)
 
