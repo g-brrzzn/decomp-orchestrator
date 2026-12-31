@@ -67,6 +67,8 @@ class Rule:
     lhs: T
     rhs: Term
     when: tuple[Term, ...] = ()
+    #: matched only with its constants second, where every pass puts them: a large rule has too many orders otherwise
+    constants_second: bool = False
 
 
 def _rules() -> Iterator[Rule]:
@@ -119,6 +121,12 @@ def _rules() -> Iterator[Rule]:
             r = t("sub", x, y)
             over = t("slt", t("and", t("xor", x, y), t("xor", x, r)), zero)
             yield Rule("signed-less", t("xor", t("slt", r, zero), over), t("slt", x, y))
+            # the same of a sum with a constant (`++i < 22`), whose difference from another has become one sum
+            e = K("e", w)
+            moved, less = t("add", x, c), t("add", x, e)
+            over = t("slt", t("and", t("xor", moved, d), t("xor", moved, less)), zero)
+            yield Rule("signed-less-sum", t("xor", t("slt", less, zero), over), t("slt", moved, d), (t("eq", e, t("sub", c, d)),),
+                       constants_second=True)
             yield Rule("below-minimum", t("slt", x, n(1 << (w - 1), w)), n(0, 1))
         for a, b in (("eq", "ne"),):
             yield Rule("not-eq", t("not", t(a, x, y)), t(b, x, y))
@@ -276,7 +284,7 @@ def _rules() -> Iterator[Rule]:
         yield Rule("float-nan", t("not", t("feq", x, x)), t("funo", x, x))
 
 
-def _orders(x: Term) -> Iterator[Term]:
+def _orders(x: Term, constants_second: bool = False) -> Iterator[Term]:
     if not isinstance(x, T):
         yield x
         return
@@ -285,12 +293,12 @@ def _orders(x: Term) -> Iterator[Term]:
         if k == len(x.args):
             yield ()
             return
-        for a in _orders(x.args[k]):
+        for a in _orders(x.args[k], constants_second):
             for rest in args(k + 1):
                 yield (a, *rest)
     for a in args(0):
         yield T(x.op, a, x.width)
-        if x.op in COMMUTES and a[0] != a[1]:
+        if x.op in COMMUTES and a[0] != a[1] and not (constants_second and isinstance(a[1], (K, N))):
             yield T(x.op, a[::-1], x.width)
 
 
@@ -299,7 +307,7 @@ def instances() -> tuple[Rule, ...]:
     """Every rule at every width and order it is applied in, each once, in a fixed order."""
     seen: dict[tuple, Rule] = {}
     for r in _rules():
-        for lhs in _orders(r.lhs):
+        for lhs in _orders(r.lhs, r.constants_second):
             assert isinstance(lhs, T)
             seen.setdefault((lhs, r.when), Rule(r.name, lhs, r.rhs, r.when))
     return tuple(seen.values())

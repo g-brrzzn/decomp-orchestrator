@@ -299,7 +299,7 @@ def _lying(image, seed: int) -> dict[int, int]:
 class World:
     """Memory, arguments and callees made from a seed: the same for both executions."""
 
-    def __init__(self, seed: int, image: Callable[[int, int], bytes | None]) -> None:
+    def __init__(self, seed: int, image: Callable[[int, int], bytes | None], room: int = 1) -> None:
         self.seed = seed
         self.image = image
         self.lying = _lying(image, seed)
@@ -309,6 +309,7 @@ class World:
         #: the function's own objects whose address it uses, (address, bytes): a callee sees what they hold
         self.objects: tuple[tuple[int, int], ...] = ()
         self.calls = 0
+        self.room = room             # how many times the usual limits this run may take
 
     def scalar(self, *key: int) -> int:
         h = _mix(self.seed, *key)
@@ -365,7 +366,7 @@ class World:
 
     def callee(self, target: int, args: tuple[int, ...]) -> int:
         self.calls += 1
-        if self.calls > 24:
+        if self.calls > 24 * self.room:
             raise OutOfSteps
         self.trace.append((target, args, tuple(sorted(self.written.items())), self.held()))
         for k, (a, n) in enumerate(self.objects):      # and may write to one it is handed
@@ -392,8 +393,8 @@ def truths(body: A.Body) -> frozenset:
 
 
 def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], size, objects=(),
-              bits: frozenset = frozenset()) -> tuple:
-    w = World(seed, image)
+              bits: frozenset = frozenset(), room: int = 1) -> tuple:
+    w = World(seed, image, room)
     w.objects = objects
 
     def call(target: int, args: tuple[int, ...], site: tuple | None = None) -> int:
@@ -402,6 +403,7 @@ def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int,
         v = w.callee(target, args) & (1 if name in bits else M64)
         return 0 if r is None else v & (1 << r.width) - 1
     m = Machine(w.read, w.write, call, size)
+    m.steps *= room
     try:
         v = run(body, m, [w.argument(k, k in pointers) for k in range(len(sig.params))])
         return ("return", v), w, m
@@ -439,8 +441,8 @@ def _known(*question) -> _Known:
 
 
 def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], objects=(),
-            bits: frozenset = frozenset()) -> tuple:
-    w = World(seed, image)
+            bits: frozenset = frozenset(), room: int = 1) -> tuple:
+    w = World(seed, image, room)
     w.objects = objects
     entry: dict[str, object] = {}
     for n, v in fn.params:
@@ -481,7 +483,7 @@ def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees:
 
     try:
         world = interp.World(w.read, w.write, entry, FRAME, call, lambda _s: None, lambda op, v: _mix(len(op), v) & 0xFFFFFFFF)
-        x = interp.run(fn, world, 250)
+        x = interp.run(fn, world, 250 * room)
     except Trapped:
         return ("trap",), w
     except OutOfSteps:
@@ -517,26 +519,40 @@ class Verdict:
     signed_wraps: int = 0
 
 
+#: when no run ends within the usual limits (a loop over a table, whatever the arguments): how much more a run may take,
+#: and how many are tried
+MORE_ROOM, LONG_RUNS = 40, 8
+NO_END = "no run ended"
+
+
 def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dict[int, Signature], size, image, seeds: int = 96,
             objects: tuple[tuple[int, int], ...] = ()) -> Verdict:
     """Whether the tree and the function do the same on `seeds` worlds. `fn`: the normal form before anything source-level was decided.
     `objects`: the function's own objects, (offset in its frame, bytes); what they hold is compared at every call."""
+    v = _compare(body, fn, conv, sig, callees, size, image, seeds, objects, 1)
+    if v.complete or v.why != NO_END:
+        return v
+    return _compare(body, fn, conv, sig, callees, size, image, min(seeds, LONG_RUNS), objects, MORE_ROOM)
+
+
+def _compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dict[int, Signature], size, image, seeds: int,
+             objects: tuple[tuple[int, int], ...], room: int) -> Verdict:
     objects = tuple((FRAME + off, n) for off, n in objects)
     pointers = frozenset(k for k, p in enumerate(body.params) if isinstance(p.type, ty.Ptr))
     bits = truths(body)
     complete = wraps = 0
     # `image` may be a bound method, made anew at each mention: equal, not the same
-    known = _known(fn, conv, sig, dict(callees), pointers, objects, bits, image)
+    known = _known(fn, conv, sig, dict(callees), pointers, objects, bits, image, room)
     for seed in range(seeds):
         if seed == len(known.ends):
             try:
-                known.ends.append(_end_ir(fn, seed, image, conv, sig, callees, pointers, objects, bits))
+                known.ends.append(_end_ir(fn, seed, image, conv, sig, callees, pointers, objects, bits, room))
             except UndefinedControl:
                 known.ends.append(None)
         if known.ends[seed] is None:
             return Verdict(False, seed, complete, "undefined value reaches a call or the result")
         want, a = known.ends[seed]
-        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects, bits)
+        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects, bits, room)
         wraps += m.wrapped
         if got[0] == "rejected":
             return Verdict(False, seed + 1, complete, got[1], wraps)
@@ -556,7 +572,7 @@ def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dic
             return Verdict(False, seed + 1, complete, "result differs", wraps)
         if a.written != b.written:
             return Verdict(False, seed + 1, complete, "memory differs", wraps)
-    return Verdict(complete > 0, seeds, complete, "" if complete else "no run ended", wraps)
+    return Verdict(complete > 0, seeds, complete, "" if complete else NO_END, wraps)
 
 
 __all__ = ["Machine", "OutOfSteps", "Rejected", "TRUTH", "Verdict", "World", "compare", "run", "truths"]

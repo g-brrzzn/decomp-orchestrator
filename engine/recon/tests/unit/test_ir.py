@@ -553,6 +553,11 @@ def test_a_wrong_rule_is_refuted():
         assert smt.prove_rule(r) == smt.REFUTED, r.name
 
 
+def test_a_sum_compared_with_a_constant_needs_its_condition():
+    r = next(r for r in rules.instances() if r.name == "signed-less-sum")
+    assert smt.prove_rule(r) == smt.PROVED and smt.prove_rule(rules.Rule("bare", r.lhs, r.rhs)) == smt.REFUTED
+
+
 def test_what_is_proved_is_what_the_evaluator_computes():
     """z3 and the evaluator agree on random constants for every operation, floating point included."""
     z = smt.z3()

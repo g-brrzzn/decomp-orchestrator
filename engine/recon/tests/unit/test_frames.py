@@ -102,6 +102,17 @@ def test_what_was_computed_before_a_write_is_kept_not_what_was_read(target, done
     assert len(kept) == 1 and "*" in kept[0], (out / "out" / row["source"]).read_text()
 
 
+def test_a_loop_longer_than_a_run_is_checked_to_its_end(target, done):
+    """Forty calls whatever the arguments: no run ends within the usual limits, so some are given more room. Its end is a
+    comparison, not the processor's flags spelled out."""
+    rows, out = done
+    row = rows[hex(target.s.names["AllNames"][0])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("disagreed"))
+    assert row["execution"]["complete"] > 0
+    text = (out / "out" / row["source"]).read_text()
+    assert "^" not in text and re.search(r"<|>=|!=", text), text
+
+
 def test_a_small_field_returned_as_an_int_is_an_int(target, done):
     """A caller that uses the whole of it keeps its own signature: read as a byte, the rest would be a value nobody set."""
     rows, out = done
