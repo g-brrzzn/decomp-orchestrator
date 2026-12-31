@@ -226,7 +226,14 @@ def cmd_reconstruct(args) -> int:
     frontiers = Path(args.frontiers) if args.frontiers else None
     rows = []
     broken = 0
-    for rva in wanted:
+    times: dict[str, float] = {}         # beside the result, which says the same however long it took
+    began = None
+    for rva in [*wanted, None]:
+        if began is not None:
+            times[rows[-1]["rva"]] = round(time.monotonic() - began, 2)
+        if rva is None:
+            break
+        began = time.monotonic()
         row: dict = {"rva": f"0x{rva:x}", "size": pack.size[rva]}
         rows.append(row)
         # what a frontier may be resumed by: the same engine, rules, image, recipe and function, whatever the budget
@@ -259,6 +266,7 @@ def cmd_reconstruct(args) -> int:
     states = Counter(r["state"] for r in rows)
     report = {"engine": ENGINE_VERSION, "build_id": pack.build_id, "functions": rows, "states": dict(sorted(states.items()))}
     report["digest"] = digest(report)
+    (out / "times.json").write_text(json.dumps(times), encoding="utf-8")
     (out / "result.json").write_text(json.dumps(report, indent=1, sort_keys=True), encoding="utf-8", newline="\n")
     print(json.dumps({"states": report["states"], "functions": len(rows), "engine_errors": broken, "digest": report["digest"]}, sort_keys=True))
     return 3 if broken else 0 if states == Counter({BYTE_MATCHED: len(rows)}) else 1

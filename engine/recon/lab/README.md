@@ -41,6 +41,20 @@ does, instead of the map's list: the same functions are measured, and one not fo
 as `NONE NOT_FOUND`. Its report is `report-stripped.md`.
 `D` is a directory outside this repository; of what the lab writes only the history below is committed.
 
+### How long it takes, and the quick look
+
+A `run` works through all its projects from one queue: each project's whole-program analysis, then its functions, the
+longest first by what they took last time. Most of the time goes to a few of them (in the run of `3229567` a tenth of the
+functions took two thirds of it).
+
+```sh
+python lab/lab.py quick --data D --upstream E:\sd --jobs 8 [--sample 40] [--slowest 20] [--held-out]
+```
+
+reconstructs a few functions of each project, always the same ones, and lists those that end at another level than in
+the project's last whole measurement (exit code 1 if one ends lower). It leaves out functions that took longer than
+`--slowest` seconds, so it is for use while working: a step is measured whole before it is recorded.
+
 ### Two sets of projects
 
 The five projects of the measurements below are the ones the engine is developed on: what stops their functions decides

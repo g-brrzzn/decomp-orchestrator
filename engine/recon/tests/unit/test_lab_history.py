@@ -82,3 +82,12 @@ def test_recording_an_engine_again_replaces_its_entry(tmp_path, monkeypatch):
         history.record(entry("aaa", {"p": history.measure([row(state)])}))
     assert [e["projects"]["p"]["matched"] for e in history.load()] == [1]
     assert (tmp_path / "p.md").read_text() == history.page(history.load())
+
+
+def test_long_functions_go_alone_and_short_ones_together():
+    import lab
+
+    cost = {1: 100.0, 2: 50.0, 3: 20.0, 4: 20.0, 5: 4.0, 6: 1.0}
+    parts = lab.batches(list(cost), cost, 45.0, 16)
+    assert [rs for _c, rs in parts] == [[1], [2], [3, 4, 5, 6]] and sorted(r for _c, rs in parts for r in rs) == list(cost)
+    assert all(len(rs) <= 2 for _c, rs in lab.batches(list(cost), dict.fromkeys(cost, 1.0), 45.0, 2))

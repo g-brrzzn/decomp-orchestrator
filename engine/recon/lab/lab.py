@@ -18,23 +18,28 @@ Commands (from engine/recon, with the venv's python):
   python lab/lab.py build  --data D --upstream U [--project P ...]
   python lab/lab.py run    --data D --upstream U [--project P ...] [--jobs 3] [--max-bytes N] [--sample N] [--shard 16]
   python lab/lab.py report --data D [--project P ...]
+  python lab/lab.py quick  --data D --upstream U [--jobs 3] [--sample 40]      # a few functions against the last whole run
+  python lab/lab.py record --data D --engine COMMIT --label TEXT [--held-out]  # the last whole runs into the history
 """
 from __future__ import annotations
 
 import argparse
-import concurrent.futures as cf
 import glob
 import hashlib
 import io
+import itertools
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.request
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 
 LAB = Path(__file__).resolve().parent
@@ -218,9 +223,10 @@ def _shard(args) -> tuple[list[dict], str]:
     if not res.is_file():
         return [{"rva": hex(r), "state": "NONE", "reason": "LAB_NO_RESULT"} for r in rvas], p.stderr[-2000:]
     rows = json.loads(res.read_text(encoding="utf-8"))["functions"]
-    secs = (time.monotonic() - t0) / max(1, len(rows))
+    times = json.loads((out / "out" / "times.json").read_text()) if (out / "out" / "times.json").is_file() else {}
+    shared = (time.monotonic() - t0 - sum(times.values())) / max(1, len(rows))        # starting, and reading the image
     for r in rows:
-        r["seconds"] = round(secs, 2)
+        r["seconds"] = round(times.get(r["rva"], 0) + shared, 2)
     return rows, ""
 
 
@@ -241,53 +247,179 @@ def sampled(rvas: list[int], n: int | None) -> list[int]:
     return sorted(sorted(rvas, key=lambda r: hashlib.sha256(f"lab-sample-v1:{r}".encode()).digest())[:n])
 
 
-def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, sample: int | None, shard: int, timeout: int,
-        stripped: bool = False) -> None:
+def finished(runs: Path, until: str | None = None) -> list[Path]:
+    """The runs of a project that ended, oldest first."""
+    return [d for d in sorted(runs.glob("2*")) if (d / "rows.json").is_file() and (until is None or d.name <= until)]
+
+
+def batches(rvas: list[int], cost: dict[int, float], aim: float, most: int) -> list[tuple[float, list[int]]]:
+    """(expected seconds, functions) of each process to start: the long ones alone, the others together up to about `aim`
+    seconds, so that no quick function waits behind a slow one and few processes start for little."""
+    out: list[tuple[float, list[int]]] = []
+    for r in sorted(rvas, key=lambda r: (-cost[r], r)):
+        if out and len(out[-1][1]) < most and out[-1][0] + cost[r] <= aim:
+            out[-1] = (out[-1][0] + cost[r], [*out[-1][1], r])
+        else:
+            out.append((cost[r], [r]))
+    return [(c, sorted(rs)) for c, rs in out]
+
+
+@dataclass
+class Job:
+    """One project's run, under way."""
+
+    p: dict
+    pack: Path
+    runs: Path
+    truth: dict[int, dict]
+    rvas: list[int]
+    sample: int | None
+    missing: list[int] = field(default_factory=list)
+    found: dict = field(default_factory=dict)
+    rows: list[dict] = field(default_factory=list)
+    analysed: float = 0.0
+    left: int = 0                    # processes that have not ended
+    began: float = field(default_factory=time.monotonic)
+
+
+def begin(p: dict, data: Path, upstream: Path, max_bytes: int | None, sample: int | None, stripped: bool, where: str) -> Job:
     pack = data / "packs" / p["name"]
     truth = {int(k, 16): v for k, v in json.loads((data / "packs" / f"{p['name']}.truth.json").read_text()).items()}
     # a project too large to measure whole says how many functions stand for it; chosen before any is found missing
-    rvas = sampled([r for r, t in truth.items() if max_bytes is None or t["size"] <= max_bytes], sample or p.get("sample"))
-    sys.path.insert(0, str(ENGINE))
-    missing: list[int] = []
-    found: dict = {}
+    own = p["only"] if "only" in p else sampled(list(truth), p.get("sample"))
+    rvas = sampled([r for r in own if max_bytes is None or truth[r]["size"] <= max_bytes], sample)
+    job = Job(p, pack, data / where / p["name"] / time.strftime("%Y%m%d-%H%M%S"), truth, rvas, sample or p.get("sample"))
     if stripped:
         # The same functions, found from the image alone; one found with another extent, or not found, is not reconstructed.
-        pack, found = stripped_pack(p, data, upstream)
-        listed = {f["rva"]: f["size"] for f in json.loads((pack / "pack.json").read_text())["functions"]}
-        missing = [r for r in rvas if listed.get(r) != truth[r]["size"]]
-        rvas = [r for r in rvas if r not in missing]
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    runs = data / ("runs-stripped" if stripped else "runs") / p["name"] / stamp
-    chunks = [rvas[i:i + shard] for i in range(0, len(rvas), shard)]
-    say(f"[{p['name']}] {len(rvas)} functions in {len(chunks)} shards, {jobs} jobs -> {runs}")
-    rows: list[dict] = []
-    t0 = time.monotonic()
-    from recon.cli.decompile import analyse
-    wrong = analyse(pack / "pack.json", upstream, upstream / RECIPE, upstream, runs / "analysis", runs / "knowledge.db", timeout)
-    analysed = time.monotonic() - t0
-    say(f"[{p['name']}] analysed in {analysed:.0f}s" + (f"; {wrong}" if wrong else ""))
-    with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(_shard, (pack, c, upstream, runs / f"s{i:04d}", timeout, runs / "knowledge.db")) for i, c in enumerate(chunks)]
-        for k, f in enumerate(cf.as_completed(futs), 1):
-            got, err = f.result()
-            rows += got
-            if err:
-                say(f"[{p['name']}] a shard gave no result: {err}")
-            st = Counter(r["state"] for r in rows)
-            say(f"[{p['name']}] {k}/{len(chunks)} shards, {len(rows)} functions, {dict(st)}, {time.monotonic() - t0:.0f}s")
-    rows += [{"rva": hex(r), "state": "NONE", "reason": "NOT_FOUND"} for r in missing]
+        job.pack, job.found = stripped_pack(p, data, upstream)
+        listed = {f["rva"]: f["size"] for f in json.loads((job.pack / "pack.json").read_text())["functions"]}
+        job.missing = [r for r in rvas if listed.get(r) != truth[r]["size"]]
+        job.rvas = [r for r in rvas if r not in job.missing]
+    return job
+
+
+def end(job: Job, jobs: int) -> None:
+    rows = job.rows + [{"rva": hex(r), "state": "NONE", "reason": "NOT_FOUND"} for r in job.missing]
     for r in rows:
-        t = truth.get(int(r["rva"], 16), {})
+        t = job.truth.get(int(r["rva"], 16), {})
         r["name"], r["object"], r["size"] = t.get("name"), t.get("object"), t.get("size", r.get("size"))
         if r.get("source"):
-            r["source_path"] = str(next(runs.glob(f"s*/out/{r['source']}"), ""))
-    (runs / "rows.json").write_text(json.dumps(sorted(rows, key=lambda r: int(r["rva"], 16)), indent=1))
-    if stripped:
-        (runs / "found.json").write_text(json.dumps(found, indent=1))
-    (runs / "meta.json").write_text(json.dumps({"wall_s": round(time.monotonic() - t0), "analysis_s": round(analysed), "jobs": jobs, "sample": sample or p.get("sample")}))
-    latest = runs.parent / "latest.txt"
-    latest.write_text(stamp)
-    say(f"[{p['name']}] done in {time.monotonic() - t0:.0f}s")
+            r["source_path"] = str(next(job.runs.glob(f"s*/out/{r['source']}"), ""))
+    if job.found:
+        (job.runs / "found.json").write_text(json.dumps(job.found, indent=1))
+    took = time.monotonic() - job.began
+    (job.runs / "meta.json").write_text(json.dumps({"wall_s": round(took), "analysis_s": round(job.analysed), "jobs": jobs, "sample": job.sample}))
+    (job.runs / "rows.json").write_text(json.dumps(sorted(rows, key=lambda r: int(r["rva"], 16)), indent=1))
+    (job.runs.parent / "latest.txt").write_text(job.runs.name)
+    say(f"[{job.p['name']}] done in {took:.0f}s, {dict(Counter(r['state'] for r in rows))}")
+
+
+def run(ps: list[dict], data: Path, upstream: Path, jobs: int, max_bytes: int | None, sample: int | None, shard: int, timeout: int,
+        stripped: bool = False, where: str | None = None) -> list[Job]:
+    """All the projects from one queue: each one's analysis first, then its functions, the longest first by what they took
+    last time, so that no worker is idle while another has a queue of its own."""
+    sys.path.insert(0, str(ENGINE))
+    from recon.cli.decompile import analyse
+
+    where = where or ("runs-stripped" if stripped else "runs")
+    todo: queue.PriorityQueue = queue.PriorityQueue()
+    order = itertools.count()
+    lock = threading.Lock()
+    all_jobs = [begin(p, data, upstream, max_bytes, sample, stripped, where) for p in ps]
+    open_jobs = len(all_jobs)
+    errors: list[BaseException] = []
+
+    def put(urgency: float, what) -> None:
+        todo.put((urgency, next(order), what))
+
+    def cost(job: Job) -> dict[int, float]:
+        done = finished(data / ("runs-stripped" if stripped else "runs") / job.p["name"])
+        last = {int(r["rva"], 16): r.get("seconds") for r in json.loads((done[-1] / "rows.json").read_text())} if done else {}
+        return {r: last.get(r) or job.truth[r]["size"] / 25 for r in job.rvas}
+
+    def analysis(job: Job) -> None:
+        t0 = time.monotonic()
+        wrong = analyse(job.pack / "pack.json", upstream, upstream / RECIPE, upstream, job.runs / "analysis", job.runs / "knowledge.db", timeout)
+        job.analysed = time.monotonic() - t0
+        parts = batches(job.rvas, cost(job), 45.0, shard)
+        job.left = len(parts)
+        say(f"[{job.p['name']}] {len(job.rvas)} functions in {len(parts)} processes -> {job.runs}; analysed in {job.analysed:.0f}s" + (f"; {wrong}" if wrong else ""))
+        for k, (expected, rvas) in enumerate(parts):
+            put(-expected, (shard_of, job, (job.pack, rvas, upstream, job.runs / f"s{k:04d}", timeout, job.runs / "knowledge.db")))
+        if not parts:
+            close(job)
+
+    def shard_of(job: Job, args: tuple) -> None:
+        got, err = _shard(args)
+        with lock:
+            job.rows += got
+            job.left -= 1
+            last = job.left == 0
+            if err:
+                say(f"[{job.p['name']}] a process gave no result: {err}")
+            if last or job.left % 10 == 0:
+                say(f"[{job.p['name']}] {job.left} processes left, {len(job.rows)} functions, {dict(Counter(r['state'] for r in job.rows))}, {time.monotonic() - job.began:.0f}s")
+        if last:
+            close(job)
+
+    def close(job: Job) -> None:
+        nonlocal open_jobs
+        end(job, jobs)
+        with lock:
+            open_jobs -= 1
+            if not open_jobs:
+                stop()
+
+    def stop() -> None:
+        for _ in range(jobs):
+            put(float("-inf"), None)
+
+    def worker() -> None:
+        while (item := todo.get()[2]) is not None:
+            what, *args = item
+            try:
+                what(*args)
+            except BaseException as e:  # noqa: BLE001 - told to the caller below
+                errors.append(e)
+                stop()
+
+    for job in all_jobs:
+        put(float("-inf"), (analysis, job))
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(jobs)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise errors[0]
+    return all_jobs
+
+
+def quick(ps: list[dict], data: Path, upstream: Path, jobs: int, sample: int, slowest: float, timeout: int) -> int:
+    """A few functions of each project against their last whole measurement: which end at another level. Minutes, for use while
+    working; functions that took longer than `slowest` seconds are left out, so it says nothing of those and is never recorded."""
+    before: dict[str, dict[str, dict]] = {}
+    small = []
+    for p in ps:
+        done = finished(data / "runs-stripped" / p["name"])
+        if not done:
+            raise SystemExit(f"[{p['name']}] has no whole measurement to compare with")
+        before[p["name"]] = {r["rva"]: r for r in json.loads((done[-1] / "rows.json").read_text())}
+        small.append({**p, "only": [int(k, 16) for k, r in before[p["name"]].items() if (r.get("seconds") or 0) <= slowest and r["reason"] != "NOT_FOUND"]})
+    rank = {lv: k for k, lv in enumerate(reversed(LEVELS))}
+    down = 0
+    for job in run(small, data, upstream, jobs, None, sample, 16, timeout, True, "runs-quick"):
+        name = job.p["name"]
+        moved = Counter()
+        for r in sorted(job.rows, key=lambda r: int(r["rva"], 16)):
+            was = before[name][r["rva"]]
+            way = (rank[r["state"]] > rank[was["state"]]) - (rank[r["state"]] < rank[was["state"]])
+            moved[way] += 1
+            if way:
+                print(f"{'UP  ' if way > 0 else 'DOWN'} {name} {r['rva']} {was['name'][:60]}: {was['state']} -> {r['state']} {r['reason']}")
+        down += moved[-1]
+        print(f"[{name}] {len(job.rows)} functions: {moved[1]} up, {moved[-1]} down, {moved[0]} the same")
+    return down
 
 
 # ------------------------------------------------------------------------------------------------------------ report
@@ -323,7 +455,7 @@ def level_table(rows: list[dict]) -> dict:
 def last_rows(p: dict, data: Path, mapped: bool, until: str | None) -> tuple[str, list[dict]]:
     """(time stamp, rows) of the project's last finished run that began at or before `until`, if given."""
     runs = data / ("runs" if mapped else "runs-stripped") / p["name"]
-    done = [d for d in sorted(runs.glob("2*")) if (d / "rows.json").is_file() and (until is None or d.name <= until)]
+    done = finished(runs, until)
     if not done:
         raise SystemExit(f"[{p['name']}] has no finished run")
     rows = json.loads((done[-1] / "rows.json").read_text())
@@ -456,7 +588,7 @@ def markdown(rep: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=("build", "run", "report", "all", "why", "record"))
+    ap.add_argument("command", choices=("build", "run", "quick", "report", "all", "why", "record"))
     ap.add_argument("--data", required=True, type=Path)
     ap.add_argument("--upstream", type=Path)
     ap.add_argument("--project", action="append")
@@ -465,6 +597,7 @@ def main() -> int:
     ap.add_argument("--sample", type=int)
     ap.add_argument("--shard", type=int, default=16)
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per shard")
+    ap.add_argument("--slowest", type=float, default=20.0, help="with quick: leave out functions that took longer than this many seconds")
     ap.add_argument("--stripped", action="store_true", help="find the functions from the image alone, as `recon decompile` does, not from the map")
     ap.add_argument("--held-out", action="store_true", help="the projects held out, instead of those the engine is developed on")
     ap.add_argument("--tarballs", type=Path, help="a directory that may hold the pinned tarballs already (used only when their digest is the pinned one)")
@@ -479,15 +612,16 @@ def main() -> int:
         record(a.project, a.data, a.engine, a.label, a.held_out, a.runs, a.mapped)
         return 0
     names = a.project or [p["name"] for p in projects(None, a.held_out)]
-    if a.command in ("build", "run", "all") and not a.upstream:
+    if a.command in ("build", "run", "quick", "all") and not a.upstream:
         ap.error("--upstream is needed")
     a.data.mkdir(parents=True, exist_ok=True)
     if a.command in ("build", "all"):
         for p in projects(names):
             build(p, a.data, a.upstream, a.tarballs)
     if a.command in ("run", "all"):
-        for p in projects(names):
-            run(p, a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout, a.stripped)
+        run(projects(names), a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout, a.stripped)
+    if a.command == "quick":
+        return 1 if quick(projects(names), a.data, a.upstream, a.jobs, a.sample or 40, a.slowest, a.timeout) else 0
     if a.command == "why":
         why(names, a.data, a.upstream)
     if a.command in ("report", "all"):

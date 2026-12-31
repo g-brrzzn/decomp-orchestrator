@@ -7,6 +7,7 @@ Names of variables are numbers here; the emitter chooses the text. Two trees are
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
+from functools import cache
 from typing import Iterator, Union
 
 from recon.core.canonical import digest
@@ -234,23 +235,30 @@ class Body:
         return digest([[data(p) for p in self.params], data(self.result), [data(s) for s in self.stmts]])
 
 
+@cache
+def names_of(kind: type) -> tuple[str, ...]:
+    """The fields of a kind of node, looked up once: trees are walked very often."""
+    return tuple(f.name for f in fields(kind))
+
+
 def data(x):
     """A tree as plain data, with the kind of each node."""
     if isinstance(x, tuple):
         return [data(y) for y in x]
     if hasattr(x, "__dataclass_fields__"):
-        return [type(x).__name__, *(data(getattr(x, f.name)) for f in fields(x))]
+        return [type(x).__name__, *(data(getattr(x, n)) for n in names_of(type(x)))]
     return x
 
 
 def parts(x) -> tuple:
     """The expressions and statements directly inside a node."""
     out: list = []
-    for f in fields(x):
-        v = getattr(x, f.name)
-        for y in v if isinstance(v, tuple) else (v,):
-            if isinstance(y, NODES):
-                out.append(y)
+    for n in names_of(type(x)):
+        v = getattr(x, n)
+        if type(v) is tuple:
+            out += [y for y in v if type(y) in KINDS]
+        elif type(v) in KINDS:
+            out.append(v)
     return tuple(out)
 
 
@@ -277,6 +285,7 @@ def rebuild(x, f):
 EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, CallThrough, Choose)
 STMTS = (Assign, Do, If, Loop, Switch, Arm, Halt, Return, Break, Continue, Goto, Label, Declare)
 NODES = EXPRS + STMTS
+KINDS = frozenset(NODES)
 
 __all__ = ["AddressOf", "Arm", "Assign", "Binary", "Bits", "Body", "Break", "Call", "CallThrough", "Cast", "Choose", "Continue", "Declare", "Do", "EXPRS", "Expr", "Field", "Global", "Goto", "Halt", "If", "Index", "Inside",
            "Label", "Local", "Loop", "NODES", "Num", "Object", "Return", "STMTS", "Stmt", "Switch", "Unary", "data", "parts", "rebuild", "walk"]

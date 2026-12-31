@@ -341,7 +341,14 @@ class World:
         return word >> 8 * (a - base) & 255
 
     def read(self, a: int, n: int) -> int:
-        return sum(self.byte((a + k) & M64) << 8 * k for k in range(n))
+        memory, lying, v = self.memory, self.lying, 0
+        for k in range(n):
+            x = a + k & M64
+            b = memory.get(x)
+            if b is None and (b := lying.get(x)) is None:
+                b = self.untouched(x)
+            v |= b << 8 * k
+        return v
 
     def write(self, a: int, n: int, v) -> None:
         for k in range(n):

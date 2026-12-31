@@ -29,8 +29,19 @@ def _check(value: Any, path: str) -> None:
     raise TypeError(f"{path}: {type(value).__name__} is not serialisable")
 
 
+def _plain(value: Any) -> bool:
+    """Whether `_check` has nothing to say, without spelling out where in the value it is."""
+    kind = type(value)
+    if kind is str or kind is int or kind is bool or value is None:
+        return True
+    if kind is list or kind is tuple:
+        return all(map(_plain, value))
+    return kind is dict and all(type(k) is str for k in value) and all(map(_plain, value.values()))
+
+
 def canonical_bytes(value: Any) -> bytes:
-    _check(value, "$")
+    if not _plain(value):
+        _check(value, "$")
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
