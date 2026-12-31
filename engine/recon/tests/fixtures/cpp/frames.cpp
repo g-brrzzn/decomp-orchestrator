@@ -162,3 +162,44 @@ extern "C" __declspec(noinline) bool Last(Visitor* v)
 {
     return v->leave(7);
 }
+
+struct Owner {
+    virtual void drop(void* p);
+    virtual void take(void* p, long long n);
+    void** items;
+    int count;
+};
+
+struct Node {
+    Owner* pool;
+    Node* parent;
+    Node* first;
+    Owner* list;
+};
+
+extern "C" __declspec(noinline) void Dropped(Node* n)
+{
+    if (n->parent) {
+        if (n->parent->first == n)
+            n->parent->first = 0;
+        n->parent = 0;
+    } else {
+        Owner* o = n->list;
+        for (int k = 0; k < o->count; ++k) {
+            if (o->items[k] == n) {
+                o->items[k] = o->items[o->count - 1];
+                --o->count;
+                break;
+            }
+        }
+    }
+    n->pool->drop(n);
+}
+
+extern "C" __declspec(noinline) void Handed(Owner* o, void* p, long long n)
+{
+    if (o->count)
+        o->take(p, n);
+    else
+        o->take(p, 9);
+}

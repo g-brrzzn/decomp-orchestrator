@@ -3,6 +3,7 @@
 whole; and a `switch` and a call that never returns written as such. Compiled, reconstructed blind, compiled again."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -77,6 +78,19 @@ def test_a_last_call_through_a_table_is_written_and_its_result_handed_on(name, c
     assert row["state"] == "BYTE_MATCHED", (row["state"], row["reason"], row.get("refused"))
     text = (out / "out" / row["source"]).read_text()
     assert text.rstrip().endswith("}") and f"{call};" in text and "return reinterpret_cast<" in text, text
+
+
+@pytest.mark.parametrize("name, calls", [("Dropped", ["(arg1->member0, arg1)"]), ("Handed", ["(arg1, arg2, arg3)"])])
+def test_what_is_left_in_an_argument_location_is_no_argument(name, calls, target, done):
+    """Work done before a call leaves values behind; two calls through one entry take the same. What the function was
+    given and hands on untouched is not taken for less."""
+    rows, out = done
+    row = rows[hex(target.s.names[name][0])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("refused"))
+    text = (out / "out" / row["source"]).read_text()
+    for call in calls:
+        assert f"{call};" in text, text
+    assert len(set(re.findall(r"\(\*\)\(([^)]*)\)", text))) == 1, text
 
 
 def test_a_small_field_returned_as_an_int_is_an_int(target, done):

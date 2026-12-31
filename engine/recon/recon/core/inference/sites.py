@@ -12,7 +12,7 @@ from typing import Callable
 
 from recon.core.inference import signature as sg
 from recon.core.inference.signature import INT, Convention, Signature, Slot
-from recon.core.ir.model import Arg, Const, Fn, Op
+from recon.core.ir.model import Arg, Const, Fn, Op, Phi
 
 
 def direct_callees(fn: Fn, held: Callable[[int], int | None] | None = None) -> tuple[int, ...]:
@@ -196,13 +196,22 @@ def really_used(fn: Fn, own: Callable[[Arg, str], bool]) -> set[int]:
     return out
 
 
-def _exchanges(conv: Convention, have: dict[str, Arg], came: dict[Arg, str], last: int) -> bool:
-    """Whether the last argument location only holds what two others needed to exchange their entry values
-    (one waits in the third while the other moves): `b->f(a)` in a function of (a, b)."""
+def _path(d: dict, a: Arg, depth: int = 16) -> object:
+    """How a value is come by from what the function is given: equal for two reads of one place, whatever was written between."""
+    o = d.get(a) if isinstance(a, int) else None
+    if not isinstance(o, Op) or not (o.pure or o.kind == "load") or not depth:
+        return a
+    return (o.kind, *(_path(d, x, depth - 1) for x in o.args))
+
+
+def _spare(conv: Convention, have: dict[str, Arg], came: dict[Arg, str], last: int) -> bool:
+    """Whether the last argument location only holds a copy of a value the function was given in a location that has since
+    been put to another use, when an earlier argument is that value already: the copy it worked with, or what let two
+    arguments change places (`b->f(a)` in a function of (a, b))."""
     before = [i_loc for i_loc, _f in conv.slots[:last]]
     v = have.get(conv.slots[last][0])
     home = came.get(v)  # type: ignore[arg-type]
-    return home in before and any(have.get(n) == v and came.get(have.get(home)) == n for n in before if n != home)  # type: ignore[arg-type]
+    return home in before and have.get(home) != v and any(have.get(n) == v for n in before)
 
 
 def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[int, Signature]:
@@ -223,13 +232,43 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
     used = really_used(fn, own)
     given = {v for _n, v in fn.params}
     came = {v: n for n, v in fn.params}
+    uses: dict[Arg, int] = {}
+    for b in fn.blocks:
+        for a in (a for o in (*b.ops, b.term) for a in o.args):
+            uses[a] = uses.get(a, 0) + 1
     #: used by an operation or a branch, not only met by others at a merge
     direct = {a for b in fn.blocks for o in (*b.ops, *((b.term,) if b.term.kind == "branch" else ())) if o.kind != "call" for a in o.args}
 
     def width(v: Arg) -> int:
         return computed_width(fn, d, v)
 
+    def used_elsewhere(v: Arg) -> bool:
+        """Whether an operation or a branch uses the value, or what it was widened from."""
+        o = d.get(v)
+        return v in direct or isinstance(o, Op) and o.kind in ("zext", "sext") and uses.get(o.args[0], 0) > 1
+
+    def idle(have: dict[str, Arg], last: int) -> bool:
+        """Whether the last argument location holds, on some path, only what the function found there itself and has no
+        use for, and on every other what that path had another use for: left over from its work. A value made for the
+        call alone (`f(p, n)` with n set to 9 on one path) is an argument."""
+        i_loc, f_loc = conv.slots[last]
+        if f_loc in have and own(have[f_loc], f_loc):
+            return False
+        seen: set[Arg] = set()
+        todo = [have.get(i_loc)]
+        while todo:
+            v = todo.pop()
+            if v is None or v in seen:
+                continue
+            seen.add(v)
+            if isinstance(d.get(v), Phi):
+                todo += [a for _k, a in d[v].args]  # type: ignore[union-attr]
+        ends = {v for v in seen if not isinstance(d.get(v), Phi)}
+        found = {v for v in ends if came.get(v) == i_loc and v not in direct}
+        return bool(found) and len(ends) > 1 and all(used_elsewhere(v) for v in ends - found)
+
     out: dict[int, Signature] = {}
+    most: dict[int, int] = {}                # how many arguments the call may take
     for b in fn.blocks:
         for o in (*b.ops, b.term):
             if o.kind not in ("call", *(("tail",) if tails else ())) or not o.args or not isinstance(o.args[0], int) or o.args[0] in out:
@@ -244,7 +283,7 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
                 if not any(n in have and (own(have[n], n) or have[n] in given) for n in (i_loc, f_loc)):
                     last = k - 1
                     break
-            while last >= 0 and _exchanges(conv, have, came, last):
+            while last > 0 and (_spare(conv, have, came, last) or idle(have, last)):
                 last -= 1
             slots = []
             for i_loc, f_loc in conv.slots[: last + 1]:
@@ -269,7 +308,17 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
             elif conv.result_int in back and back[conv.result_int] in used:
                 result = _int_slot(fn.width(back[conv.result_int]))
             out[o.args[0]] = Signature(tuple(slots), result, (("indirect", "SITE"),))
-    return out
+            # it may take more than it shows: what the function was given and leaves in place may be handed on
+            n = len(slots)
+            while n < len(conv.slots) and came.get(have.get(conv.slots[n][0])) == conv.slots[n][0]:  # type: ignore[arg-type]
+                n += 1
+            most[o.args[0]] = n
+    # calls through one entry of one table take the same arguments: what one shows and another cannot take is left over
+    fewest: dict[object, int] = {}
+    entry = {v: _path(d, v) for v in out}
+    for v in out:
+        fewest[entry[v]] = min(most[v], fewest.get(entry[v], most[v]))
+    return {v: Signature(s.params[:fewest[entry[v]]], s.result, s.evidence) for v, s in out.items()}
 
 
 
