@@ -191,10 +191,10 @@ def build(p: dict, data: Path, upstream: Path) -> dict:
 # --------------------------------------------------------------------------------------------------------------- run
 
 def _shard(args) -> tuple[list[dict], str]:
-    pack, rvas, upstream, out, timeout = args
+    pack, rvas, upstream, out, timeout, knowledge = args
     out.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-B", "-m", "recon", "reconstruct", "--pack", str(pack / "pack.json"), "--worktree", str(upstream),
-           "--recipe", str(upstream / RECIPE), "--checkout", str(upstream), "--work", str(out / "work"), "--out", str(out / "out")]
+           "--recipe", str(upstream / RECIPE), "--checkout", str(upstream), "--work", str(out / "work"), "--out", str(out / "out"), "--knowledge", str(knowledge)]
     for r in rvas:
         cmd += ["--function", hex(r)]
     env = {**os.environ, "PYTHONHASHSEED": "0"}
@@ -228,6 +228,7 @@ def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, s
     pack = data / "packs" / p["name"]
     truth = {int(k, 16): v for k, v in json.loads((data / "packs" / f"{p['name']}.truth.json").read_text()).items()}
     rvas = sorted(r for r, t in truth.items() if max_bytes is None or t["size"] <= max_bytes)
+    sys.path.insert(0, str(ENGINE))
     missing: list[int] = []
     found: dict = {}
     if stripped:
@@ -245,8 +246,11 @@ def run(p: dict, data: Path, upstream: Path, jobs: int, max_bytes: int | None, s
     say(f"[{p['name']}] {len(rvas)} functions in {len(chunks)} shards, {jobs} jobs -> {runs}")
     rows: list[dict] = []
     t0 = time.monotonic()
+    from recon.cli.decompile import analyse
+    wrong = analyse(pack / "pack.json", upstream, upstream / RECIPE, upstream, runs / "analysis", runs / "knowledge.db", timeout)
+    say(f"[{p['name']}] analysed in {time.monotonic() - t0:.0f}s" + (f"; {wrong}" if wrong else ""))
     with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(_shard, (pack, c, upstream, runs / f"s{i:04d}", timeout)) for i, c in enumerate(chunks)]
+        futs = [ex.submit(_shard, (pack, c, upstream, runs / f"s{i:04d}", timeout, runs / "knowledge.db")) for i, c in enumerate(chunks)]
         for k, f in enumerate(cf.as_completed(futs), 1):
             got, err = f.result()
             rows += got

@@ -254,6 +254,10 @@ def variadic_site(fn: Fn, conv: Convention, o: Op, s: Signature, d: dict, own: C
     have = dict(zip(o.attr("args") or (), o.args[1:]))  # type: ignore[call-overload]
     n = len(s.params)
     last = max((k for k, (i_loc, _f) in enumerate(conv.slots) if k >= n and i_loc in have and own(have[i_loc], i_loc)), default=n - 1)
+    # a position that holds neither a value of the caller's own nor one it was given (what an earlier call left there) is
+    # no argument, and none after it is: a call that passes one sets it
+    given = {x for _n, x in fn.params}
+    last = next((k - 1 for k in range(n, last + 1) if (v := have.get(conv.slots[k][0])) is None or not own(v, conv.slots[k][0]) and v not in given), last)
     slots = list(s.params)
     for k in range(n, last + 1):
         i_loc, f_loc = conv.slots[k]

@@ -192,8 +192,9 @@ def encode(kind: str, value) -> bytes:
     elif kind == "alternatives":
         value = [signature_data(s) for s in value]
     elif kind == "fixpoint":
-        state, seen = value
-        value = {"state": [[m, signature_data(s)] for m, s in state.items()], "seen": [[signature_data(s) for s in t] for t in seen]}
+        state, seen, gone = value
+        value = {"state": [[m, signature_data(s)] for m, s in state.items()], "seen": [[signature_data(s) for s in t] for t in seen],
+                 "gone": sorted(gone.items())}
     return zlib.compress(json.dumps(value, sort_keys=True, separators=(",", ":")).encode(), 6)
 
 
@@ -206,7 +207,8 @@ def decode(kind: str, blob: bytes):
     if kind == "alternatives":
         return tuple(signature_of(s) for s in d)
     if kind == "fixpoint":
-        return ({int(m): signature_of(s) for m, s in d["state"]}, [tuple(signature_of(s) for s in t) for t in d["seen"]])
+        return ({int(m): signature_of(s) for m, s in d["state"]}, [tuple(signature_of(s) for s in t) for t in d["seen"]],
+                {int(m): why for m, why in d["gone"]})
     return d
 
 

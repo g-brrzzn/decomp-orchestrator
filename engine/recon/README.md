@@ -39,7 +39,7 @@ python -m recon decompile program.exe --out <dir> --worktree W --jobs 4   # W: a
 itself (exception directory, import thunks, base relocations, exports, and the leaves those lead to; see
 `recon/adapters/skyrim/discover.py`). Under `--out`: `decompiled.cpp` (every function with source, in address order),
 `summary.md` (counts by state, size and reason, and how much of the image's code the functions found cover),
-`result.json`, and each worker's output. Byte-matching needs the compiler the executable was built with (the recipe's
+`result.json`, `knowledge.db` (one whole-program analysis, which every worker reads), and each worker's output. Byte-matching needs the compiler the executable was built with (the recipe's
 MSVC 19.16 /O2 by default); with another compiler, functions still get source checked by execution, not by bytes.
 `decompile` is for executables the user may read and decompile; it writes sources, unlike the commands above.
 

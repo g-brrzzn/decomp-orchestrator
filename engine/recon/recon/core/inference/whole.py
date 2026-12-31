@@ -47,6 +47,9 @@ STATS = ("normal_computed", "normal_loaded", "normal_refused", "normal_evicted",
 #: evidence of a signature whose own code leaves open whether it returns: the reading if it does ("kind:width"), which a
 #: caller that really uses what the call leaves in that place takes (`Program._resolver`)
 OR_RESULT = "or-result"
+#: evidence of a 32-bit result whose code leaves all 64 bits of the location computed, the upper half zero: the wider
+#: reading ("kind:width"), which a caller that uses the upper half takes (no caller may use that of a 32-bit result)
+OR_WIDER = "or-wider"
 #: refusals of a reading of a function's results that say the reading contradicts its code, not that the code is beyond
 #: the engine
 CONTRADICTED = frozenset({"PARAMETER_IN_TWO_LOCATIONS"})
@@ -65,6 +68,58 @@ def _results_used(fn: Fn, conv) -> set[tuple[int, str]]:
                 if v in used:
                     out.add((o.args[0].value, name))
     return out
+
+
+def _open_slot(s: Signature) -> Slot | None:
+    """The other result a signature's evidence leaves open: one where it says none, or a wider one."""
+    other = dict(s.evidence).get(OR_RESULT if s.result is None else OR_WIDER)
+    if other is None:
+        return None
+    kind, width = other.split(":")
+    return Slot(kind, int(width))
+
+
+def _returning(s: Signature, slot: Slot) -> Signature:
+    return Signature(s.params, slot, (*s.evidence, ("result", "CALLER")))
+
+
+class Reading:
+    """How the direct calls of one function are read (`Program.reading`): each callee by its signature, one whose code
+    leaves its result open as returning when the function really uses what the call leaves there, and one whose result
+    the function turns out to use more of than its signature says (`lower.Unset`) as its open reading, once `take` is told."""
+
+    def __init__(self, program: "Program", fn: Fn) -> None:
+        self.p, self.fn = program, fn
+        self._used: set[tuple[int, str]] | None = None
+        self.taken: set[int] = set()
+
+    def __call__(self, t: Const) -> Signature | None:
+        s = self.p.callee(t)
+        slot = _open_slot(s) if s is not None else None
+        if s is None or slot is None:
+            return s
+        if t.value in self.taken:
+            return _returning(s, slot)
+        if s.result is None:
+            if self._used is None:
+                self._used = _results_used(self.fn, self.p.conv)
+            if (t.value, self.p.conv.result(slot.kind)) in self._used:
+                return _returning(s, slot)
+        return s
+
+    def take(self, refused: NotReconstructed) -> bool:
+        """Read the callees at the calls `refused` names by their open readings; False when none of them has one left."""
+        if not isinstance(refused, lw.Unset):
+            return False
+        more = set()
+        for b in self.fn.blocks:
+            for o in (*b.ops, b.term):
+                if o.kind in ("call", "tail") and o.at in refused.at and isinstance(o.args[0], Const) and o.args[0].value not in self.taken:
+                    s = self.p.callee(o.args[0])
+                    if s is not None and _open_slot(s) is not None:
+                        more.add(o.args[0].value)
+        self.taken |= more
+        return bool(more)
 
 
 class Program:
@@ -454,27 +509,45 @@ class Program:
 
     def _fixpoint(self, members: list[int], whole: str | None) -> dict[int, Signature | None]:
         """The members of a cycle, each inferred from what is assumed of all of them, until nothing changes. Every finished
-        round is kept, so an interrupted cycle resumes from its last round and ends where an uninterrupted one would."""
+        round is kept, so an interrupted cycle resumes from its last round and ends where an uninterrupted one would.
+
+        What is assumed in early rounds is wrong of many members, and a caller read against it may fail for that alone.
+        So a member that fails keeps its last reading while the others still change. Once they are settled, the members
+        that fail are given up (`gone`): they have no signature, and the others are read again without them. So are those
+        that go round without settling. What comes out was therefore read from exactly the signatures that come out."""
         state: dict[int, Signature | None] = dict.fromkeys(members, self._start)
         seen: set[tuple] = set()
+        gone: dict[int, str] = {}
         saved = self._get("fixpoint", whole)
         if saved is not MISSING:
-            state, history = saved
+            state, history, gone = saved
             seen = set(history)
             self.stats["fixpoint_resumed"] += 1
         try:
             while True:
                 self._assumed.update(state)
-                new = {m: self._infer_or_none(m) for m in members}
+                new: dict[int, Signature | None] = {}
+                failed: dict[int, str] = {}
+                for m in members:
+                    new[m] = None if m in gone else self._infer_or_none(m)
+                    if new[m] is None and m not in gone:
+                        failed[m] = self._why[m]
+                        new[m] = state[m]
                 self.stats["fixpoint_rounds"] += 1
-                if new == state:
+                moved = [m for m in members if new[m] != state[m]]
+                if not moved and not failed:
+                    self._why.update(gone)
                     return new
                 frozen = tuple(new[m] for m in members)
-                if frozen in seen:   # it goes round without settling: nothing can be told
-                    return dict.fromkeys(members)
+                if not moved:
+                    gone.update(failed)
+                elif frozen in seen:   # it goes round without settling: nothing can be told of those that move
+                    gone.update(dict.fromkeys(moved, "CYCLE_UNSETTLED"))
                 seen.add(frozen)
+                for m in gone:
+                    new[m] = None
                 if whole is not None:
-                    self._put("fixpoint", whole, (new, sorted(seen, key=repr)))
+                    self._put("fixpoint", whole, (new, sorted(seen, key=repr), dict(gone)))
                 for m in members:    # each further round analyses them again
                     try:
                         budget.spend("irNodes", ir_nodes(self.normal(m)))
@@ -515,7 +588,11 @@ class Program:
                 continue
         return None
 
-    def _resolver(self, fn: Fn) -> tuple[Callable[[Arg], Signature | None], dict]:
+    def reading(self, fn: Fn) -> Reading:
+        """How the direct calls of `fn`, a form of one of the program's functions, are read."""
+        return Reading(self, fn)
+
+    def _resolver(self, fn: Fn) -> tuple[Callable[[Arg], Signature | None], dict, Reading]:
         """How `fn`'s calls are read: a direct callee by its signature; a call through a value read from a slot that holds
         a declared function (an import) by that declaration; one read from read-only memory that holds a function's address
         by that function's signature (D-073); any other call through a value by what the site shows.
@@ -531,27 +608,37 @@ class Program:
                 if sig is not None:
                     imported[v] = sig
 
-        used: set[int] | None = None
+        direct = self.reading(fn)
 
         def resolve(t: Arg) -> Signature | None:
-            nonlocal used
             if isinstance(t, Const):
-                s = self.callee(t)
-                other = dict(s.evidence).get(OR_RESULT) if s is not None and s.result is None else None
-                if other is not None:
-                    if used is None:
-                        used = _results_used(fn, self.conv)
-                    kind, width = other.split(":")
-                    slot = Slot(kind, int(width))
-                    if (t.value, self.conv.result(kind)) in used:
-                        return Signature(s.params, slot, (*s.evidence, ("result", "CALLER")))
-                return s
+                return direct(t)
             return imported.get(t) or through.get(t)  # type: ignore[arg-type]
-        return resolve, through
+        return resolve, through, direct
+
+    def _left_open(self, fn: Fn, resolve: Callable[[Arg], Signature | None], result: Slot | None) -> tuple[tuple[str, str], ...]:
+        """The evidence of a wider reading of the result than `result`, when what the function leaves in the result location
+        is what a callee may have returned: every callee is taken to return what its own evidence leaves open, and a call
+        through a value whose result nothing here uses to return the whole location."""
+        whole = Slot(INT, 64)
+
+        def most(t: Arg) -> Signature | None:
+            s = resolve(t)
+            if s is None:
+                return None
+            slot = _open_slot(s) or (whole if s.result is None and not isinstance(t, Const) else None)
+            return s if slot is None else _returning(s, slot)
+
+        if result is None:
+            other = next((r for r, _w in sg.results(fn, self.conv, most) if r is not None), None)
+            return ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else ()
+        if result == Slot(INT, 32) and sg.zero_extended(fn, self.conv, most):
+            return ((OR_WIDER, f"{INT}:64"),)
+        return ()
 
     def _results(self, at: int) -> list:
         fn = self.normal(at)
-        resolve, _through = self._resolver(fn)
+        resolve, _through, _direct = self._resolver(fn)
         self._inferring += 1
         try:
             return sg.results(fn, self.conv, resolve)
@@ -561,7 +648,15 @@ class Program:
     def _infer(self, at: int, k: int = 0) -> Signature:
         """From the function's own code: callees by their signatures, calls through a value by what the site shows."""
         fn = self.normal(at)
-        resolve, through = self._resolver(fn)
+        resolve, through, direct = self._resolver(fn)
+        while True:
+            try:
+                return self._infer_with(fn, resolve, bool(through), k)
+            except lw.Unset as e:
+                if not direct.take(e):
+                    raise
+
+    def _infer_with(self, fn: Fn, resolve: Callable[[Arg], Signature | None], through: bool, k: int) -> Signature:
         self._inferring += 1
         try:
             results = sg.results(fn, self.conv, resolve)
@@ -570,7 +665,7 @@ class Program:
             result, why = results[k]
             # the function's own code leaves open whether it returns: a caller that uses what it leaves is the evidence
             other = next((r for r, _w in results[k + 1:] if r is not None), None) if result is None and why is sg.Evidence.AMBIGUOUS else None
-            more = ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else ()
+            more = ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else self._left_open(fn, resolve, result)
             try:
                 _low, slots = lw.lower(fn, self.conv, self.abi, resolve, result, signature_only=True)
             except lw.Variadic as e:
@@ -664,4 +759,4 @@ class Program:
         return tuple(out)
 
 
-__all__ = ["FN_CACHE", "STATS", "Program", "ir_nodes"]
+__all__ = ["FN_CACHE", "STATS", "Program", "Reading", "ir_nodes"]

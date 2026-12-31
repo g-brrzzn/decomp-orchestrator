@@ -84,6 +84,18 @@ Measured: 490 → 500 byte-matched, 9.4% → 10.8% of bytes with source, none lo
 in Lua and waits on G5: switch jump tables (`UNRESOLVED_JUMP`, and switch leaves the leaf rule refuses,
 `NOT_A_FUNCTION_OF_THE_PACK`) and `setjmp`, which returns twice.
 
+Done after that (Lua's cycle):
+
+- A cycle's member that fails keeps its last reading while the others still change; once they are settled, the members
+  that fail are given up and the rest read again without them. What comes out is read from exactly what comes out.
+- A function that only hands on what a callee may have returned leaves its own result open too (`or-result`), and a
+  32-bit result whose upper half is zero may be a 64-bit one (`or-wider`): a caller whose own code uses more than the
+  signature says takes the open reading (`lower.Unset`, `whole.Reading`), and the source is written with the same one.
+- A variadic call's arguments stop before a position that holds what an earlier call left.
+
+Measured: the 94 functions of the cycle all have signatures (Lua: 113 -> 334 of 348). 502 -> 533 byte-matched, 11.0% ->
+13.4% of bytes.
+
 ### G4. Locals in memory (12% of bytes)
 
 Stack arrays, structures and address-taken scalars: a frame region becomes a local of a recovered type (array of the

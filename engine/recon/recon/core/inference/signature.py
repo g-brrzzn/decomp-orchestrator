@@ -308,4 +308,21 @@ def results(fn: Fn, conv: Convention, callee: CalleeOf) -> list[tuple[Slot | Non
     return [*moved, (None, Evidence.AMBIGUOUS), *(x for x in found if x not in moved)]
 
 
-__all__ = ["CalleeOf", "Convention", "Evidence", "FLOAT", "FULL", "INT", "NotReconstructed", "Signature", "Slot", "computed", "results"]
+def zero_extended(fn: Fn, conv: Convention, callee: CalleeOf) -> bool:
+    """Whether every exit leaves the whole integer result location computed, so that a 32-bit reading of the result is a
+    64-bit value whose upper half is zero: a caller that uses that half shows the function returns 64 bits."""
+    low = computed(fn, conv, callee)
+    for b in fn.blocks:
+        t = b.term
+        if t.kind == "return":
+            a = dict(zip(t.attr("results"), t.args))[conv.result_int]  # type: ignore[call-overload]
+            if isinstance(a, int) and min(low.get(a, FULL), fn.width(a)) < 64:
+                return False
+        elif t.kind == "tail":
+            s = callee(t.args[0])
+            if s is None or s.result is None or s.result.kind != INT or s.result.width < 64:
+                return False
+    return True
+
+
+__all__ = ["CalleeOf", "Convention", "Evidence", "FLOAT", "FULL", "INT", "NotReconstructed", "Signature", "Slot", "computed", "results", "zero_extended"]

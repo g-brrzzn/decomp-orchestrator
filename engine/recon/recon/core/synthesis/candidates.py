@@ -153,7 +153,9 @@ class Generator:
         # the reaches of thread-local variables read as the variables (D-074): `thread`, where the program's image keeps them
         self.thread = getattr(program, "thread", None)
         self.fn = through_slots(thread_locals(program.normal(at), self.thread), program.imported)
-        self.results = sg.results(self.fn, program.conv, program.callee)
+        #: how its direct calls are read, the same way its own signature was inferred with
+        self.reading = program.reading(self.fn)
+        self.results = self._results()
         self._undone: Fn | None = None
         self._lowered: dict[tuple, tuple[Fn, Signature, dict[int, Signature]]] = {}
         #: the functions it calls, in order of first call, itself left out
@@ -161,6 +163,9 @@ class Generator:
         self._alternatives: list[tuple[Signature, ...]] | None = None
         self.open = 0                            # open signs of the canonical form
         self.compared = 0                        # its comparisons of order
+
+    def _results(self) -> list[tuple[Slot | None, Evidence]]:
+        return sg.results(self.fn, self.p.conv, lambda a: self.reading(a) if isinstance(a, Const) else None)
 
     def undone(self) -> Fn:
         """The normal form with the proved arithmetic readings the canonical form takes."""
@@ -189,40 +194,51 @@ class Generator:
         key = (c.result, c.unrotate, c.undo, c.callees)
         if key not in self._lowered:
             other = self.read_as(c)
-            result, why = self.results[c.result]
-            # a function that calls itself is called as it is written here
-            own = Const(self.at, 8 * self.p.abi.word)
-            src = self.undone() if c.undo else self.fn
-
-            # a call through a value: what its site shows (`indirect_signatures`), on the form being lowered
-            through = indirect_signatures(src, self.p.conv)
-
-            def callee(a: Arg) -> Signature | None:
-                if not isinstance(a, Const):
-                    return through.get(a)  # type: ignore[arg-type]
-                if a == own:
-                    s = self.p.signature(self.at)
-                    return None if s is None else replace(s, result=result)
-                if isinstance(a, Const) and a.value in other:
-                    return other[a.value]
-                return self.p.callee(a)
-            f, slots = lw.lower(src, self.p.conv, self.p.abi, callee, result)
-            if c.unrotate:
-                f = unrotate(f)
-            callees: dict = {}                   # by address, and a call through a value by its site
-            for _b, o in f.ops():
-                if o.kind == "call" and isinstance(o.args[0], Const):
-                    s = callee(o.args[0])
-                    assert s is not None
-                    callees[o.args[0].value] = s
-                    if o.attr("variadic"):
-                        callees[o.attr("site")] = o.attr("variadic")      # what this call of a variadic function passes
-            sites = {o.at: through[o.args[0]] for _b, o in (src.ops()) if o.kind == "call" and isinstance(o.args[0], int) and o.args[0] in through}
-            for _b, o in f.ops():
-                if o.kind == "call" and not isinstance(o.args[0], Const):
-                    callees[o.attr("site")] = sites[o.attr("site")[1]]
-            self._lowered[key] = (f, Signature(slots, result, (("result", why.value),)), callees)
+            while True:
+                try:
+                    self._lowered[key] = self._lower(c, other)
+                    break
+                except lw.Unset as e:
+                    if not self.reading.take(e):
+                        raise
+                    if not self._lowered:            # the canonical form comes first: its results are read the same way
+                        self.results = self._results()
         return self._lowered[key]
+
+    def _lower(self, c: Choice, other: dict[int, Signature]) -> tuple[Fn, Signature, dict[int, Signature]]:
+        result, why = self.results[c.result]
+        # a function that calls itself is called as it is written here
+        own = Const(self.at, 8 * self.p.abi.word)
+        src = self.undone() if c.undo else self.fn
+
+        # a call through a value: what its site shows (`indirect_signatures`), on the form being lowered
+        through = indirect_signatures(src, self.p.conv)
+
+        def callee(a: Arg) -> Signature | None:
+            if not isinstance(a, Const):
+                return through.get(a)  # type: ignore[arg-type]
+            if a == own:
+                s = self.p.signature(self.at)
+                return None if s is None else replace(s, result=result)
+            if isinstance(a, Const) and a.value in other:
+                return other[a.value]
+            return self.reading(a)
+        f, slots = lw.lower(src, self.p.conv, self.p.abi, callee, result)
+        if c.unrotate:
+            f = unrotate(f)
+        callees: dict = {}                   # by address, and a call through a value by its site
+        for _b, o in f.ops():
+            if o.kind == "call" and isinstance(o.args[0], Const):
+                s = callee(o.args[0])
+                assert s is not None
+                callees[o.args[0].value] = s
+                if o.attr("variadic"):
+                    callees[o.attr("site")] = o.attr("variadic")      # what this call of a variadic function passes
+        sites = {o.at: through[o.args[0]] for _b, o in (src.ops()) if o.kind == "call" and isinstance(o.args[0], int) and o.args[0] in through}
+        for _b, o in f.ops():
+            if o.kind == "call" and not isinstance(o.args[0], Const):
+                callees[o.attr("site")] = sites[o.attr("site")[1]]
+        return f, Signature(slots, result, (("result", why.value),)), callees
 
     def make(self, c: Choice, seen: set[str]) -> Candidate | None:
         """The candidate, or None when its tree is one already made."""
@@ -251,7 +267,7 @@ class Generator:
         for b in self.fn.blocks:
             for o in (*b.ops, b.term):
                 if o.kind in ("call", "tail") and isinstance(o.args[0], Const) and o.args[0].value not in out:
-                    s = (other or {}).get(o.args[0].value) or self.p.callee(o.args[0])
+                    s = (other or {}).get(o.args[0].value) or self.reading(o.args[0])
                     if s is not None:
                         out[o.args[0].value] = s
         return out

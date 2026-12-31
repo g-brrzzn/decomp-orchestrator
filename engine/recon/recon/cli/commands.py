@@ -206,9 +206,20 @@ def cmd_reconstruct(args) -> int:
         pack = prepared(pack, Path(args.checkout) if args.checkout else None, tool)
         if any(r not in pack.size for r in wanted):
             raise ValueError("not a function of the pack")
+        if args.analyse and not args.knowledge:
+            raise ValueError("--analyse keeps what it learns: it needs --knowledge")
+        if args.knowledge:
+            Path(args.knowledge).parent.mkdir(parents=True, exist_ok=True)
+            pack.open_store(args.knowledge)
     except (OSError, ValueError, KeyError, cl.ToolchainUnavailable) as e:
         print(f"cannot use the input: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
+    if args.analyse:
+        p = pack.program()
+        p.index_callers()
+        known = sum(p.signature(at) is not None for at in pack.functions())
+        print(json.dumps({"functions": len(pack.size), "signatures": known, **{k: v for k, v in p.stats.items() if v}}, indent=1, sort_keys=True))
+        return 0
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     verifier = Verifier(Path(args.worktree), pack.build_id, pack.image.pe.blob, recipe)

@@ -94,7 +94,7 @@ def test_every_kind_of_fact_round_trips_through_both_stores(tmp_path):
     fn = p.normal(BASE + RVA)
     sig = Signature((Slot("i", 64), Slot("f", 32)), Slot("i", 32, "signed"), (("result", "INFERRED"),))
     facts = [("normal", fn), ("normal", "SOME_REFUSAL"), ("signature", sig), ("signature", None), ("callees", [1, 2]),
-             ("alternatives", (sig, Signature((), None))), ("fixpoint", ({BASE: sig, BASE + 1: None}, [(sig, None)]))]
+             ("alternatives", (sig, Signature((), None))), ("fixpoint", ({BASE: sig, BASE + 1: None}, [(sig, None)], {BASE + 1: "A_REFUSAL"}))]
     for store in (kn.MemoryStore(), kn.SqliteStore(tmp_path / "k.db", "ns")):
         for i, (kind, value) in enumerate(facts):
             assert store.put(kind, str(i), value)

@@ -138,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--function", action="append", default=[], help="RVA; every function of the pack when not given")
     r.add_argument("--budget", action="append", default=[], metavar="KIND=N", help="an operation budget of each function's search (candidates, compiles, solverUnits, irNodes, expansions)")
     r.add_argument("--frontiers", help="where a search that exhausts a budget saves its frontier, and resumes from it")
+    r.add_argument("--knowledge", help="a store of what is learnt of the image's functions, shared by every process that names it")
+    r.add_argument("--analyse", action="store_true", help="only the whole-program analysis, kept in --knowledge: nothing is written or compiled")
     dc = sub.add_parser("decompile", help="source for as much of an x64 executable as the engine reconstructs, from the executable alone")
     dc.add_argument("exe", help="the executable (PE32+ x64: .exe or .dll)")
     dc.add_argument("--out", required=True, help="where the pack, the sources, decompiled.cpp and summary.md go")

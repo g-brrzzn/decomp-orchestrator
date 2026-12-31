@@ -5,6 +5,7 @@ The functions come from what the image says of itself (`adapters/skyrim/discover
 process by `recon reconstruct`, in shards, so one function's crash or time-out costs its shard only. Under --out:
 
     pack/                   the image and the functions found (a pack, as `reconstruct` reads it)
+    knowledge.db            what the whole-program analysis found of every function, read by every shard
     shards/                 each shard's own output, the sources included
     decompiled.cpp          every function with source, in address order, each under a comment giving its address and state
     result.json             one row per function: address, size, state, reason, source file
@@ -29,12 +30,26 @@ SOURCE_STATES = ("BYTE_MATCHED", "COMPILED", "SEMANTICALLY_VALID")
 BUCKETS = (16, 64, 256, 1024, 1 << 40)
 
 
-def _shard(job: tuple) -> list[dict]:
-    pack, rvas, worktree, recipe, checkout, out, timeout, budgets = job
+def _command(pack: Path, worktree: Path, recipe: Path, checkout: Path | None, out: Path, knowledge: Path) -> list[str]:
     cmd = [sys.executable, "-B", "-m", "recon", "reconstruct", "--pack", str(pack), "--worktree", str(worktree), "--recipe", str(recipe),
-           "--work", str(out / "work"), "--out", str(out / "out")]
-    if checkout:
-        cmd += ["--checkout", str(checkout)]
+           "--work", str(out / "work"), "--out", str(out / "out"), "--knowledge", str(knowledge)]
+    return cmd + ["--checkout", str(checkout)] if checkout else cmd
+
+
+def analyse(pack: Path, worktree: Path, recipe: Path, checkout: Path | None, out: Path, knowledge: Path, timeout: int) -> str:
+    """The whole-program analysis (every normal form, caller and signature), once, into the store every shard then reads.
+    It is only work done early: what it does not finish, the shards do. Returns what went wrong, or an empty text."""
+    try:
+        p = subprocess.run([*_command(pack, worktree, recipe, checkout, out, knowledge), "--analyse"], cwd=ENGINE,
+                           env={**os.environ, "PYTHONHASHSEED": "0"}, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "the analysis ran out of time"
+    return "" if p.returncode == 0 else f"the analysis failed: {p.stderr[-2000:]}"
+
+
+def _shard(job: tuple) -> list[dict]:
+    pack, rvas, worktree, recipe, checkout, out, timeout, budgets, knowledge = job
+    cmd = _command(pack, worktree, recipe, checkout, out, knowledge)
     for b in budgets:
         cmd += ["--budget", b]
     for r in rvas:
@@ -123,8 +138,14 @@ def cmd_decompile(args) -> int:
     rvas = sorted(f["rva"] for f in functions if args.max_bytes is None or f["size"] <= args.max_bytes)
     size = {f["rva"]: f["size"] for f in functions}
     print(f"{len(functions)} functions found, {found['pct_code_covered']}% of the code; reconstructing {len(rvas)}", file=sys.stderr, flush=True)
+    # absolute: the workers run in the engine's own directory
+    pack, knowledge = pack.resolve(), (out / "knowledge.db").resolve()
+    out, worktree, recipe, checkout = out.resolve(), worktree.resolve(), recipe.resolve(), checkout.resolve()
+    wrong = analyse(pack, worktree, recipe, checkout, out / "analysis", knowledge, args.timeout)
+    if wrong:
+        print(wrong, file=sys.stderr, flush=True)
     chunks = [rvas[i:i + args.shard] for i in range(0, len(rvas), args.shard)]
-    jobs = [(pack, c, worktree, recipe, checkout, out / "shards" / f"s{k:04d}", args.timeout, args.budget) for k, c in enumerate(chunks)]
+    jobs = [(pack, c, worktree, recipe, checkout, out / "shards" / f"s{k:04d}", args.timeout, args.budget, knowledge) for k, c in enumerate(chunks)]
     rows: list[dict] = []
     t0 = time.monotonic()
     with cf.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:

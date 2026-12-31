@@ -109,3 +109,80 @@ def test_a_reading_of_the_results_that_contradicts_the_code_gives_way_to_one_as_
     assert first[0].kind == "f" and first[1] == second[1]       # a floating result first, as well supported as the integer
     s = p.signature(BASE + 0x5000)                              # which would take position 0 in rcx and in xmm0
     assert s is not None and s.params == (Slot(INT, 64),) and s.result == Slot(INT, 32)
+
+
+def call(rva: int, target: int, *after) -> Asm:
+    """f(...): calls `target` with whatever it was given, then `after`."""
+    f = Asm(rva)(T.sub_rsp(40))
+    f.branch(C.CALL_REL32_64, target)
+    for i in after:
+        f(i)
+    return f(T.add_rsp(40))(T.ret())
+
+
+def test_a_function_that_only_hands_on_an_open_result_leaves_its_own_open():
+    h = Asm(0x6000)(I.create_reg_mem(C.MOV_R32_RM32, R.EAX, mem(R.RCX)))(I.create_mem_reg(C.MOV_RM32_R32, mem(R.RCX, 4), R.EAX))(T.ret())
+    g = call(0x3000, 0x6000)                                     # hands on what h leaves, using none of it
+    user = call(0x4000, 0x3000, I.create_reg_i32(C.ADD_RM32_IMM8, R.EAX, 1))
+    p = program(h, g, user, kept=False)
+    s = p.signature(BASE + 0x3000)
+    assert s is not None and s.result is None and ("or-result", "i:32") in s.evidence
+    s = p.signature(BASE + 0x4000)
+    assert s is not None and s.result == Slot(INT, 32)
+
+
+def test_a_caller_that_uses_the_upper_half_of_a_32_bit_result_reads_the_callee_as_returning_64_bits():
+    h = Asm(0x6000)(I.create_reg_mem(C.MOV_R32_RM32, R.EAX, mem(R.RCX)))(T.ret())
+
+    def tests(rva: int, test) -> Asm:                             # f(p): h(p) ? 1 : 2, on the half or the whole of it
+        f = Asm(rva)(T.sub_rsp(40))
+        f.branch(C.CALL_REL32_64, 0x6000)
+        f(test)
+        f.branch(C.JE_REL8_64, "zero")
+        f(I.create_reg_i32(C.MOV_R32_IMM32, R.EAX, 1))(T.add_rsp(40))(T.ret())
+        return f.label("zero")(I.create_reg_i32(C.MOV_R32_IMM32, R.EAX, 2))(T.add_rsp(40))(T.ret())
+
+    wide = tests(0x3000, I.create_reg_reg(C.TEST_RM64_R64, R.RAX, R.RAX))
+    low = tests(0x4000, I.create_reg_reg(C.TEST_RM32_R32, R.EAX, R.EAX))
+    p = program(h, wide, low, kept=False)
+    s = p.signature(BASE + 0x6000)
+    assert s is not None and s.result == Slot(INT, 32) and ("or-wider", "i:64") in s.evidence
+    for at, width in ((0x3000, 64), (0x4000, 32)):                # the source is written with the reading its own use shows
+        assert p.signature(BASE + at) is not None
+        g = cd.Generator(p, BASE + at)
+        c = g.make(cd.Choice(), set())
+        assert c is not None and c.verdict.agree
+        assert g.lowered(cd.Choice())[2][BASE + 0x6000].result == Slot(INT, width)
+
+
+def test_a_member_of_a_cycle_that_cannot_be_read_does_not_take_what_does_not_call_it():
+    """a <-> b, and a also calls itself through c, which reads a register nothing set: c has no signature, so a, which
+    calls it, has none, and b, which calls a, has none; the reasons say which is the root."""
+    c = Asm(0x5000)(T.sub_rsp(40))
+    c.branch(C.CALL_REL32_64, 0x3000)
+    c(T.load(R.RAX, mem(R.R10)))(T.add_rsp(40))(T.ret())            # r10 after a call: nobody set it
+    a = Asm(0x3000)(T.sub_rsp(40))
+    a.branch(C.CALL_REL32_64, 0x4000)
+    a.branch(C.CALL_REL32_64, 0x5000)
+    a(T.add_rsp(40))(T.ret())
+    b = call(0x4000, 0x3000)
+    p = program(a, b, c, kept=False)
+    assert [p.signature(BASE + r) for r in (0x3000, 0x4000, 0x5000)] == [None] * 3
+    assert p.why_unknown(BASE + 0x5000) == "READS_A_LOCATION_NOBODY_SET"
+    assert {p.why_unknown(BASE + r) for r in (0x3000, 0x4000)} == {"CALLEE_SIGNATURE_UNKNOWN"}
+
+
+def test_a_member_of_a_cycle_that_fails_only_against_an_early_assumption_is_read_in_the_end():
+    """The cycle starts from "takes nothing, returns 64 bits". f(p) hands p to g and uses the low half of what it
+    returns; g is read as taking p only once f is, and every member ends with a signature."""
+    f = Asm(0x3000)(T.sub_rsp(40))(I.create_reg_reg(C.TEST_RM64_R64, R.RCX, R.RCX))
+    f.branch(C.JE_REL32_64, "end")
+    f.branch(C.CALL_REL32_64, 0x4000)
+    f.label("end")(I.create_reg_i32(C.MOV_R32_IMM32, R.EAX, 1))(T.add_rsp(40))(T.ret())
+    g = Asm(0x4000)(T.sub_rsp(40))(T.load(R.RCX, mem(R.RCX, 8)))
+    g.branch(C.CALL_REL32_64, 0x3000)
+    g(I.create_reg_i32(C.ADD_RM32_IMM8, R.EAX, 1))(T.add_rsp(40))(T.ret())
+    p = program(f, g, kept=False)
+    for r in (0x3000, 0x4000):
+        s = p.signature(BASE + r)
+        assert s is not None and s.params == (Slot(INT, 64),) and s.result == Slot(INT, 32)

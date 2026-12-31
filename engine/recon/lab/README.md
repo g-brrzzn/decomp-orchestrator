@@ -54,9 +54,11 @@ All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the fir
 | + calls through values written through function pointers (G2), functions from the image alone | 490 (24.7%) | 43.5% | 9.4% | 573 | 25 |
 | + overloaded imports declared from C, variadic functions and their calls, tail jumps through values with arguments (G3) | 500 (25.2%) | 45.3% | 10.8% | 451 | 20 |
 | + switches read from the whole graph, switch leaves found, the `setjmp` intrinsic's import (G5) | 500 (25.2%) | 45.3% | 10.8% | 445 | 20 |
-| + what a call leaves as it was (callee-specific clobbers), a callee's open result taken by the caller that uses it | **502 (25.3%)** | **46.0%** | **11.0%** | 397 | 20 |
+| + what a call leaves as it was (callee-specific clobbers), a callee's open result taken by the caller that uses it | 502 (25.3%) | 46.0% | 11.0% | 397 | 20 |
+| + a cycle's members keep their last reading until it settles, open and wider results taken by the callers that use them | **533 (26.8%)** | **50.3%** | **13.4%** | 137 | 20 |
 
-No function byte-matched by an earlier engine was lost at any step.
+No function byte-matched by an earlier engine was lost at any step. A run analyses the whole program once, into a store
+every shard reads.
 
 With `--stripped` (functions from the image alone, as `recon decompile` finds them) the last row is the same: 1,983 of
 the 1,986 functions are found with their exact extent and nothing that is not a function is found; the three missed

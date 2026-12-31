@@ -35,6 +35,15 @@ class Variadic(NotReconstructed):
         self.slots: tuple[Slot, ...] = ()
 
 
+class Unset(NotReconstructed):
+    """What the function uses of a call is more than the callee's signature says it returns. `at`: the code addresses of
+    the calls (each a tuple, as an operation carries them); a caller that knows another reading of those callees may take it."""
+
+    def __init__(self, code: str, at: frozenset[tuple[int, ...]]) -> None:
+        super().__init__(code)
+        self.at = at
+
+
 class _Edit:
     """A function being rewritten: fresh values, and blocks as lists."""
 
@@ -190,7 +199,7 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                 defs = ()
                 if result is not None:
                     if s.result is None or s.result.kind != result.kind or s.result.width < result.width:
-                        raise NotReconstructed("TAIL_RESULT_DIFFERS")
+                        raise Unset("TAIL_RESULT_DIFFERS", frozenset({t.at}))
                 if s.result is not None:
                     r = e.fresh(s.result.width)
                     defs = (r,)
@@ -500,8 +509,9 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
         fn = _tidy(_cleaned(narrow(fn)), abi)
         if fn.blocks == before:
             break
-    if any(o.kind == "undef" and not (o.defs[0] in env) for _b, o in fn.ops()):
-        raise NotReconstructed("READS_A_LOCATION_NOBODY_SET")
+    unset = [o for _b, o in fn.ops() if o.kind == "undef" and o.defs[0] not in env]
+    if unset:
+        raise Unset("READS_A_LOCATION_NOBODY_SET", frozenset(o.at for o in unset if o.at))
     if signature_only:
         try:
             stack = _frame_for_signature(fn, conv, abi)
@@ -519,4 +529,4 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
     return fn, slots
 
 
-__all__ = ["Variadic", "expose", "lower", "narrow", "parameters"]
+__all__ = ["Unset", "Variadic", "expose", "lower", "narrow", "parameters"]
