@@ -36,11 +36,24 @@ def _command(pack: Path, worktree: Path, recipe: Path, checkout: Path | None, ou
     return cmd + ["--checkout", str(checkout)] if checkout else cmd
 
 
-def analyse(pack: Path, worktree: Path, recipe: Path, checkout: Path | None, out: Path, knowledge: Path, timeout: int) -> str:
-    """The whole-program analysis (every normal form, caller and signature), once, into the store every shard then reads.
+#: bytes of code for which a process more is worth starting
+PART = 40_000
+
+
+def parts(sizes: dict[int, int], jobs: int) -> list[list[int]]:
+    """The functions dealt out by size, for normal forms made by up to `jobs` processes; none when one process will do."""
+    n = min(jobs, sum(sizes.values()) // PART)
+    dealt = sorted(sizes, key=lambda r: (-sizes[r], r))
+    return [sorted(dealt[k::n]) for k in range(n)] if n > 1 else []
+
+
+def analyse(pack: Path, worktree: Path, recipe: Path, checkout: Path | None, out: Path, knowledge: Path, timeout: int, part: tuple[int, ...] = ()) -> str:
+    """The whole-program analysis (every normal form, caller and signature), once, into the store every shard then reads;
+    or, with `part`, the normal forms of those functions, which several processes can make at once before it.
     It is only work done early: what it does not finish, the shards do. Returns what went wrong, or an empty text."""
+    some = [x for r in part for x in ("--function", hex(r))]
     try:
-        p = subprocess.run([*_command(pack, worktree, recipe, checkout, out, knowledge), "--analyse"], cwd=ENGINE,
+        p = subprocess.run([*_command(pack, worktree, recipe, checkout, out, knowledge), "--analyse", *some], cwd=ENGINE,
                            env={**os.environ, "PYTHONHASHSEED": "0"}, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "the analysis ran out of time"
@@ -141,6 +154,8 @@ def cmd_decompile(args) -> int:
     # absolute: the workers run in the engine's own directory
     pack, knowledge = pack.resolve(), (out / "knowledge.db").resolve()
     out, worktree, recipe, checkout = out.resolve(), worktree.resolve(), recipe.resolve(), checkout.resolve()
+    with cf.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
+        list(ex.map(lambda part: analyse(pack, worktree, recipe, checkout, out / "analysis", knowledge, args.timeout, tuple(part)), parts(size, args.jobs)))
     wrong = analyse(pack, worktree, recipe, checkout, out / "analysis", knowledge, args.timeout)
     if wrong:
         print(wrong, file=sys.stderr, flush=True)

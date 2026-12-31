@@ -277,7 +277,9 @@ class Job:
     missing: list[int] = field(default_factory=list)
     found: dict = field(default_factory=dict)
     rows: list[dict] = field(default_factory=list)
+    knowledge: Path = Path()
     analysed: float = 0.0
+    parts: int = 0                   # parts of the analysis that have not ended
     left: int = 0                    # processes that have not ended
     began: float = field(default_factory=time.monotonic)
 
@@ -298,6 +300,27 @@ def begin(p: dict, data: Path, upstream: Path, max_bytes: int | None, sample: in
     return job
 
 
+#: stores kept for each project: normal forms made by the last few versions of the code that makes them
+STORES = 3
+
+
+def store_of(job: Job, data: Path, upstream: Path) -> Path:
+    """The project's store of what is learnt of its functions, kept from run to run. Facts are filed under the image and the
+    code they were derived with, so a changed engine finds only those its change leaves true: mostly the normal forms."""
+    from recon.adapters.skyrim.pack import Pack
+    from recon.adapters.x64_msvc import validate as v
+
+    made_by = Pack.load(job.pack / "pack.json", upstream, v.load_validated()).namespace()["normal"][:12]
+    here = data / "knowledge" / job.p["name"]
+    here.mkdir(parents=True, exist_ok=True)
+    path = here / f"{made_by}.db"
+    path.touch()
+    for old in sorted(here.glob("*.db"), key=lambda f: -f.stat().st_mtime)[STORES:]:
+        for f in here.glob(old.name + "*"):
+            f.unlink(missing_ok=True)
+    return path
+
+
 def end(job: Job, jobs: int) -> None:
     rows = job.rows + [{"rva": hex(r), "state": "NONE", "reason": "NOT_FOUND"} for r in job.missing]
     for r in rows:
@@ -314,12 +337,16 @@ def end(job: Job, jobs: int) -> None:
     say(f"[{job.p['name']}] done in {took:.0f}s, {dict(Counter(r['state'] for r in rows))}")
 
 
+#: the urgency of what others wait for
+FIRST = float("-inf")
+
+
 def run(ps: list[dict], data: Path, upstream: Path, jobs: int, max_bytes: int | None, sample: int | None, shard: int, timeout: int,
-        stripped: bool = False, where: str | None = None) -> list[Job]:
+        stripped: bool = False, where: str | None = None, fresh: bool = False) -> list[Job]:
     """All the projects from one queue: each one's analysis first, then its functions, the longest first by what they took
-    last time, so that no worker is idle while another has a queue of its own."""
+    last time, so that no worker is idle while another has a queue of its own. `fresh`: nothing learnt by an earlier run is used."""
     sys.path.insert(0, str(ENGINE))
-    from recon.cli.decompile import analyse
+    from recon.cli.decompile import analyse, parts
 
     where = where or ("runs-stripped" if stripped else "runs")
     todo: queue.PriorityQueue = queue.PriorityQueue()
@@ -337,19 +364,39 @@ def run(ps: list[dict], data: Path, upstream: Path, jobs: int, max_bytes: int | 
         last = {int(r["rva"], 16): r.get("seconds") for r in json.loads((done[-1] / "rows.json").read_text())} if done else {}
         return {r: last.get(r) or job.truth[r]["size"] / 25 for r in job.rvas}
 
+    def look(job: Job, some: tuple[int, ...] = ()) -> str:
+        return analyse(job.pack / "pack.json", upstream, upstream / RECIPE, upstream, job.runs / "analysis", job.knowledge, timeout, some)
+
+    def prepare(job: Job) -> None:
+        job.runs.mkdir(parents=True, exist_ok=True)
+        job.knowledge = job.runs / "knowledge.db" if fresh else store_of(job, data, upstream)
+        dealt = parts({f["rva"]: f["size"] for f in json.loads((job.pack / "pack.json").read_text())["functions"]}, jobs)
+        job.parts = len(dealt)
+        for some in dealt:
+            put(FIRST, (part, job, tuple(some)))
+        if not dealt:
+            analysis(job)
+
+    def part(job: Job, some: tuple[int, ...]) -> None:
+        look(job, some)                 # what goes wrong here the whole analysis meets again, and tells
+        with lock:
+            job.parts -= 1
+            last = job.parts == 0
+        if last:
+            put(FIRST, (analysis, job))
+
     def analysis(job: Job) -> None:
-        t0 = time.monotonic()
-        wrong = analyse(job.pack / "pack.json", upstream, upstream / RECIPE, upstream, job.runs / "analysis", job.runs / "knowledge.db", timeout)
-        job.analysed = time.monotonic() - t0
-        parts = batches(job.rvas, cost(job), 45.0, shard)
-        job.left = len(parts)
-        say(f"[{job.p['name']}] {len(job.rvas)} functions in {len(parts)} processes -> {job.runs}; analysed in {job.analysed:.0f}s" + (f"; {wrong}" if wrong else ""))
-        for k, (expected, rvas) in enumerate(parts):
-            put(-expected, (shard_of, job, (job.pack, rvas, upstream, job.runs / f"s{k:04d}", timeout, job.runs / "knowledge.db")))
-        if not parts:
+        wrong = look(job)
+        job.analysed = time.monotonic() - job.began
+        pieces = batches(job.rvas, cost(job), 45.0, shard)
+        job.left = len(pieces)
+        say(f"[{job.p['name']}] {len(job.rvas)} functions in {len(pieces)} processes -> {job.runs}; analysed in {job.analysed:.0f}s" + (f"; {wrong}" if wrong else ""))
+        for k, (expected, rvas) in enumerate(pieces):
+            put(-expected, (reconstruct, job, (job.pack, rvas, upstream, job.runs / f"s{k:04d}", timeout, job.knowledge)))
+        if not pieces:
             close(job)
 
-    def shard_of(job: Job, args: tuple) -> None:
+    def reconstruct(job: Job, args: tuple) -> None:
         got, err = _shard(args)
         with lock:
             job.rows += got
@@ -372,7 +419,7 @@ def run(ps: list[dict], data: Path, upstream: Path, jobs: int, max_bytes: int | 
 
     def stop() -> None:
         for _ in range(jobs):
-            put(float("-inf"), None)
+            put(FIRST, None)
 
     def worker() -> None:
         while (item := todo.get()[2]) is not None:
@@ -384,7 +431,7 @@ def run(ps: list[dict], data: Path, upstream: Path, jobs: int, max_bytes: int | 
                 stop()
 
     for job in all_jobs:
-        put(float("-inf"), (analysis, job))
+        put(FIRST, (prepare, job))
     threads = [threading.Thread(target=worker, daemon=True) for _ in range(jobs)]
     for t in threads:
         t.start()
@@ -597,6 +644,7 @@ def main() -> int:
     ap.add_argument("--sample", type=int)
     ap.add_argument("--shard", type=int, default=16)
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per shard")
+    ap.add_argument("--fresh", action="store_true", help="with run: use nothing an earlier run learnt")
     ap.add_argument("--slowest", type=float, default=20.0, help="with quick: leave out functions that took longer than this many seconds")
     ap.add_argument("--stripped", action="store_true", help="find the functions from the image alone, as `recon decompile` does, not from the map")
     ap.add_argument("--held-out", action="store_true", help="the projects held out, instead of those the engine is developed on")
@@ -619,7 +667,7 @@ def main() -> int:
         for p in projects(names):
             build(p, a.data, a.upstream, a.tarballs)
     if a.command in ("run", "all"):
-        run(projects(names), a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout, a.stripped)
+        run(projects(names), a.data, a.upstream, a.jobs, a.max_bytes, a.sample, a.shard, a.timeout, a.stripped, None, a.fresh)
     if a.command == "quick":
         return 1 if quick(projects(names), a.data, a.upstream, a.jobs, a.sample or 40, a.slowest, a.timeout) else 0
     if a.command == "why":

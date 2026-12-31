@@ -216,6 +216,15 @@ def cmd_reconstruct(args) -> int:
         return 2
     if args.analyse:
         p = pack.program()
+        if args.function:                # a part of the work, for one of several processes: the normal forms of these alone
+            from recon.core.inference.signature import NotReconstructed
+            for rva in wanted:
+                try:
+                    p.normal(pack.image.image_base + rva)
+                except NotReconstructed:
+                    pass                 # kept as refused
+            print(json.dumps({k: v for k, v in p.stats.items() if v}, sort_keys=True))
+            return 0
         p.index_callers()
         known = sum(p.signature(at) is not None for at in pack.functions())
         print(json.dumps({"functions": len(pack.size), "signatures": known, **{k: v for k, v in p.stats.items() if v}}, indent=1, sort_keys=True))

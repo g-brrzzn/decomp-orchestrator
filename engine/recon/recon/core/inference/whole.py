@@ -580,13 +580,26 @@ class Program:
             state, history, gone, widen = saved
             seen = set(history)
             self.stats["fixpoint_resumed"] += 1
+        # a member's reading depends on the signatures of what it calls: the same ones give the same reading again
+        inside = set(members)
+        uses = {m: tuple(c for c in self.edges(m) if c in inside) for m in members}
+        read: dict[int, tuple] = {}      # member -> (what it was read from, its reading, why there is none)
+
+        def reading(m: int) -> Signature | None:
+            given = tuple(state[c] for c in uses[m])
+            if m not in read or read[m][0] != given:
+                read[m] = (given, self._infer_or_none(m), self._why.get(m))
+            _given, s, why = read[m]
+            if s is None:
+                self._why[m] = why
+            return s
         try:
             while True:
                 self._assumed.update(state)
                 new: dict[int, Signature | None] = {}
                 failed: dict[int, str] = {}
                 for m in members:
-                    new[m] = None if m in gone else self._infer_or_none(m)
+                    new[m] = None if m in gone else reading(m)
                     if new[m] is None and m not in gone:
                         failed[m] = self._why[m]
                         new[m] = state[m]

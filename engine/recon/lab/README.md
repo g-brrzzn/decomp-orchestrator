@@ -51,7 +51,11 @@ functions took two thirds of it).
 python lab/lab.py quick --data D --upstream E:\sd --jobs 8 [--sample 40] [--slowest 20] [--held-out]
 ```
 
-reconstructs a few functions of each project, always the same ones, and lists those that end at another level than in
+The analysis is dealt out among the processes, and what it learns of a project is kept under `D/knowledge`, filed by the
+image and by the code it was learnt with: a run after a change to the inference or to the search makes no normal form
+again. `run --fresh` uses nothing learnt before.
+
+`quick` reconstructs a few functions of each project, always the same ones, and lists those that end at another level than in
 the project's last whole measurement (exit code 1 if one ends lower). It leaves out functions that took longer than
 `--slowest` seconds, so it is for use while working: a step is measured whole before it is recorded.
 

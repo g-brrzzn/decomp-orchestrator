@@ -91,3 +91,14 @@ def test_long_functions_go_alone_and_short_ones_together():
     parts = lab.batches(list(cost), cost, 45.0, 16)
     assert [rs for _c, rs in parts] == [[1], [2], [3, 4, 5, 6]] and sorted(r for _c, rs in parts for r in rs) == list(cost)
     assert all(len(rs) <= 2 for _c, rs in lab.batches(list(cost), dict.fromkeys(cost, 1.0), 45.0, 2))
+
+
+def test_the_analysis_is_dealt_out_once_and_evenly():
+    from recon.cli.decompile import PART, parts
+
+    sizes = {k: 1000 + 37 * k for k in range(300)}
+    dealt = parts(sizes, 6)
+    assert len(dealt) == 6 and sorted(r for p in dealt for r in p) == sorted(sizes)
+    weights = [sum(sizes[r] for r in p) for p in dealt]
+    assert max(weights) - min(weights) < PART / 4
+    assert parts({1: PART}, 6) == [] and parts(sizes, 1) == []
