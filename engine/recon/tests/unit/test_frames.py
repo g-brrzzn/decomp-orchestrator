@@ -58,6 +58,16 @@ def test_a_value_left_only_to_be_returned_is_returned(name, says, target, done):
     assert says in text and "void Function" not in text, text
 
 
+def test_a_small_field_returned_as_an_int_is_an_int(target, done):
+    """A caller that uses the whole of it keeps its own signature: read as a byte, the rest would be a value nobody set."""
+    rows, out = done
+    for name in ("Kind", "KindOr"):
+        row = rows[hex(target.s.names[name][0])]
+        assert row["state"] in HAS_SOURCE, (name, row["state"], row["reason"])
+        text = (out / "out" / row["source"]).read_text()
+        assert "int Function" in text and "char Function" not in text, text
+
+
 def test_a_fifth_argument_the_callee_never_reads_is_passed_all_the_same():
     """h(a, b, c, d) as its own code says; g writes a fifth argument for it, so g calls it with five."""
     from recon.core.synthesis import candidates as cd

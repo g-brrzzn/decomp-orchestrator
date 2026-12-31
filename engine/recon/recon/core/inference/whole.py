@@ -685,6 +685,8 @@ class Program:
             return ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else ()
         if result == Slot(INT, 32) and sg.zero_extended(fn, self.conv, most):
             return ((OR_WIDER, f"{INT}:64"),)
+        if result == Slot(INT, 8) and Slot(INT, 32) in (r for r, _w in sg.results(fn, self.conv, most, self.constant)):
+            return ((OR_WIDER, f"{INT}:32"),)        # a caller that uses more than the byte says it is an `int`
         return ()
 
     def _results(self, at: int) -> list:

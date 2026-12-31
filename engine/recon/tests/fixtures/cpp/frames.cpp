@@ -112,3 +112,14 @@ extern "C" __declspec(noinline) bool Flag(const unsigned char* p)
 {
     return (p[4] & 2) == 2;
 }
+
+extern "C" __declspec(noinline) int Kind(const unsigned char* p)
+{
+    return p[8] & 15;
+}
+
+extern "C" __declspec(noinline) int KindOr(const unsigned char* p, int other)
+{
+    int k = Kind(p);
+    return k == 0 ? other : k - 3;
+}

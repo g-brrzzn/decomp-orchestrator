@@ -300,10 +300,11 @@ def _by_chance(d: Mapping[int, object], uses: Mapping[int, int], given: Mapping[
 
 
 def _byte_computed(d: Mapping[int, object], fn: Fn, a: Arg) -> bool:
-    """Whether the value is a byte computed as one and widened: arithmetic on an `int` would be done on the whole register."""
+    """Whether the value is a bit computed in a byte and widened: a truth value. Any other byte may be an `int` that a
+    small field was read into (`return tag & 15`)."""
     o = d.get(a) if isinstance(a, int) else None
     x = d.get(o.args[0]) if isinstance(o, Op) and o.kind == "zext" and isinstance(o.args[0], int) and fn.width(o.args[0]) == 8 else None
-    return isinstance(x, Op) and x.kind in ("and", "or", "xor", "lshr", "shl", "add", "sub")
+    return isinstance(x, Op) and (x.kind == "and" and Const(1, 8) in x.args or x.kind == "lshr" and x.args[1] == Const(7, 8))
 
 
 def results(fn: Fn, conv: Convention, callee: CalleeOf, constant: ConstantOf = lambda at, w: None) -> list[tuple[Slot | None, Evidence]]:
