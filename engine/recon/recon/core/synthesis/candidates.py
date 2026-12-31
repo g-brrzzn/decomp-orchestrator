@@ -50,6 +50,7 @@ class Choice:
     unrotate: bool = True
     undo: bool = True
     read_again: bool = False
+    keep_reads: bool = False
     flips: tuple[int, ...] = ()                  # open signs taken the other way, by position
     #: callees read another way: (the callee's place in the order of first call, which of its alternatives)
     callees: tuple[tuple[int, int], ...] = ()
@@ -68,6 +69,8 @@ class Choice:
         out += ["mirror:" + ("all" if k < 0 else str(k)) for k in self.style.mirror]
         if self.read_again:
             out.append("read-again")
+        if self.keep_reads:
+            out.append("reads-kept")
         if self.unrotate != d.unrotate:
             out.append("guarded-do-while")
         if self.undo != d.undo:
@@ -267,7 +270,7 @@ class Generator:
             self.open = len(signs)
         if c.flips:
             t = ty.Types(f, sig, callees, frozenset(signs[k] for k in c.flips if k < len(signs)), self.at)
-        body = structure(Builder(f, t, self.p.constant, c.read_again).flow(), c.style)
+        body = structure(Builder(f, t, self.p.constant, c.read_again, c.keep_reads).flow(), c.style)
         if c == Choice():
             self.compared = comparisons(body)
         if body.digest() in seen:
@@ -310,6 +313,7 @@ class Generator:
             *([replace(base, flips=tuple(range(self.open)))] if self.open > 1 else []),
             replace(base, undo=False),
             *(replace(base, result=k) for k in range(1, len(self.results))),
+            replace(base, keep_reads=True),
         ]
         yield from single
         # callees read as their callers or their own code leave open (asked for only now: it may read the callers)

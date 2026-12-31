@@ -203,3 +203,10 @@ extern "C" __declspec(noinline) void Handed(Owner* o, void* p, long long n)
     else
         o->take(p, 9);
 }
+
+extern "C" __declspec(noinline) void Crossed(Spot* r, const Spot* a, float s)
+{
+    float y = s * a->x;
+    r->x = s * a->y;
+    r->y = y;
+}

@@ -65,9 +65,11 @@ def negate(e: A.Expr) -> A.Expr:
 
 
 class Builder:
-    def __init__(self, fn: Fn, types: ty.Types, constant=None, read_again: bool = False) -> None:
+    def __init__(self, fn: Fn, types: ty.Types, constant=None, read_again: bool = False, keep_reads: bool = False) -> None:
         """`constant(address, width)`: the bit pattern of read-only memory, or None. `read_again`: memory read once and used
-        more than once is written as a read at each use, where nothing can have changed it in between."""
+        more than once is written as a read at each use, where nothing can have changed it in between. `keep_reads`: where memory may have
+        changed before a result is used, what was read is kept in a variable, not what was computed from it."""
+        self.keep_reads = keep_reads
         self.read_again = read_again
         self.fn = fn
         self.t = types
@@ -146,7 +148,9 @@ class Builder:
         if o.kind == FRAME:
             return False                 # the address of an object is written wherever it is used
         if o.pure:
-            return not (len(self.users[v]) == 1 or o.kind in CASTS or self.fn.width(v) == 1 or self._only_addresses(v))
+            if o.kind in CASTS or self.fn.width(v) == 1 or self._only_addresses(v):
+                return False
+            return len(self.users[v]) != 1 or not self.keep_reads and not chosen and self._outlives_reads(o, here, at)
         if chosen or o.kind == "call" and self._times[v] > 1:
             return True
         if len(at) > 1:
@@ -159,6 +163,30 @@ class Builder:
             mine = {m.region for m in o.mem}
             return any(not x.pure and any(m.after is not None and m.region in mine for m in x.mem) or x.kind == "call" for x in between)
         return any(not x.pure for x in between)
+
+    def _outlives_reads(self, o: Op, here: tuple[int, int], at: set[Place]) -> bool:
+        """Whether what `o` is computed from is read for it alone, and may change between `o` and where its result is used:
+        something has to be kept in a variable, and the code had the result by then."""
+        if len(at) != 1:
+            return False
+        (b, i), = at
+        if b != here[0]:
+            return False
+        ops = self.fn.blocks[b].ops
+        between = ops[here[1] + 1:int(min(i, len(ops)))]
+        todo = [a for a in o.args if isinstance(a, int)]
+        while todo:
+            a = todo.pop()
+            x = self.op.get(a)
+            if x is None or self.where[a][0] != b or len(self.users[a]) != 1:
+                continue
+            if x.kind == "load":
+                mine = {m.region for m in x.mem}
+                if any(y.kind == "call" or not y.pure and any(m.after is not None and m.region in mine for m in y.mem) for y in between):
+                    return True
+            elif x.pure:
+                todo += [y for y in x.args if isinstance(y, int)]
+        return False
 
     def _unchanged(self, o: Op, here: tuple[int, int], place: Place) -> bool:
         """Whether nothing between the read and the place, on any way from one to the other, may write what was read."""

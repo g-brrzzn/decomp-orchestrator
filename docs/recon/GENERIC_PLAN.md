@@ -188,6 +188,15 @@ Classify every compiled-but-different candidate by what differs (register choice
 constant form, stack layout, signedness, call or relocation) and expand only the source choices that address that kind,
 as `DETERMINISTIC_MATCHING_CONVERGENCE.md` Phase 9 describes. Start with the 82 functions at distance 1 and the 84 at 2-4.
 
+Found so far, on the lab's five projects:
+
+- Of 536 compiled forms compared instruction by instruction, 453 differ in the instructions themselves, 57 in their order
+  (24 of these in registers too), 20 in registers alone, 6 in stack offsets. There is no one large cause.
+- What to keep in a variable when memory may change: the result, if the code had it by then, not what was read for it.
+  Of the 57 functions this touches 38 come nearer (4 of them match), 18 stay, 1 goes farther by two instructions.
+- No use: exchanging the operands of commutative operations (`a + b`, `a * b`, floating or integer). On 475 forms the
+  compiler gave the same bytes every time. It is not among the choices of the search for that reason.
+
 ### G7. Other compilers and versions (later)
 
 The semantic level needs no particular compiler; byte-matching does. Read the image's Rich header to name the linker and

@@ -93,6 +93,15 @@ def test_what_is_left_in_an_argument_location_is_no_argument(name, calls, target
     assert len(set(re.findall(r"\(\*\)\(([^)]*)\)", text))) == 1, text
 
 
+def test_what_was_computed_before_a_write_is_kept_not_what_was_read(target, done):
+    """The product was there before the first write, so it is what the source kept; the read alone would come after it."""
+    rows, out = done
+    row = rows[hex(target.s.names["Crossed"][0])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"])
+    kept = [line for line in (out / "out" / row["source"]).read_text().splitlines() if line.startswith("    float ") and "=" in line]
+    assert len(kept) == 1 and "*" in kept[0], (out / "out" / row["source"]).read_text()
+
+
 def test_a_small_field_returned_as_an_int_is_an_int(target, done):
     """A caller that uses the whole of it keeps its own signature: read as a byte, the rest would be a value nobody set."""
     rows, out = done
