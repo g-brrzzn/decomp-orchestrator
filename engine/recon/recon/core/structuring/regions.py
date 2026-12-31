@@ -14,7 +14,7 @@ from recon.core.analysis import graph
 from recon.core.inference import types as ty
 from recon.core.inference.signature import NotReconstructed
 from recon.core.structuring import ast as A
-from recon.core.structuring.build import Flow, Node, negate
+from recon.core.structuring.build import Flow, Node, negate, ways
 
 
 @dataclass(frozen=True)
@@ -35,8 +35,7 @@ class _Graph:
         self.flow = flow
 
     def succ(self, k: int) -> list[int]:
-        t = self.n[k].term
-        return [t[1]] if t[0] == "goto" else [t[2], t[3]] if t[0] == "branch" else []
+        return ways(self.n[k].term)
 
     def preds(self) -> dict[int, list[int]]:
         out: dict[int, list[int]] = {k: [] for k in self.n}
@@ -52,6 +51,12 @@ class _Graph:
         elif t[0] == "branch":
             y, f = (new if x == old else x for x in t[2:])
             self.n[k].term = ("branch", t[1], y, f) if y != f else ("goto", y)
+        elif t[0] == "switch":
+            to: dict[int, tuple[int, ...]] = {}
+            for vs, n in t[2]:
+                n = new if n == old else n
+                to[n] = tuple(sorted((*to.get(n, ()), *vs)))
+            self.n[k].term = ("switch", t[1], tuple((vs, n) for n, vs in to.items()), new if t[3] == old else t[3])
 
     def prune(self) -> None:
         seen = {0}
@@ -81,7 +86,7 @@ class _Graph:
                         changed = True
             same: dict[tuple, int] = {}
             for k in sorted(self.n):
-                if k == 0 or self.n[k].term[0] == "branch":
+                if k == 0 or self.n[k].term[0] in ("branch", "switch"):
                     continue
                 key = (tuple(self.n[k].stmts), self.n[k].term)
                 if key in same and self.n[k].term[0] == "goto":
@@ -256,6 +261,14 @@ class _Structurer:
             return self.edge(n, self.succ[n][0])
         if t[0] == "branch":
             return [A.If(t[1], tuple(self.edge(n, self.succ[n][0])), tuple(self.edge(n, self.succ[n][1])))]
+        if t[0] == "halt":
+            return [A.Halt()]
+        if t[0] == "switch":
+            at = {k: j for j, k in enumerate(self.ids)}
+            arms = [A.Arm(tuple(vs), tuple(self.edge(n, at[s]))) for vs, s in t[2] if s != t[3]]
+            if t[3] is not None:
+                arms.append(A.Arm((), tuple(self.edge(n, at[t[3]]))))
+            return [A.Switch(t[1], tuple(arms))]
         raise NotReconstructed("NO_RETURN")
 
     def edge(self, n: int, s: int) -> list:
@@ -291,6 +304,9 @@ class _Structurer:
                     out.append(A.Goto(s.to))
             elif isinstance(s, A.If):
                 out.append(A.If(s.cond, tuple(self._seq(s.then, nxt, again, leave, used)), tuple(self._seq(s.other, nxt, again, leave, used))))
+            elif isinstance(s, A.Switch):
+                # inside it `break` leaves the switch, so what follows an outer loop is reached by name
+                out.append(A.Switch(s.cond, tuple(A.Arm(a.values, tuple(self._seq(a.body, None, again, nxt, used))) for a in s.arms)))
             elif isinstance(s, A.Loop):
                 head = self._header_of(s)
                 out.append(A.Loop(s.form, s.cond, tuple(self._seq(s.body, head, head, nxt, used))))
@@ -331,6 +347,8 @@ def _labels(body, used: set[int]) -> tuple[A.Stmt, ...]:
                 out.append(s)
         elif isinstance(s, A.If):
             out.append(A.If(s.cond, _labels(s.then, used), _labels(s.other, used)))
+        elif isinstance(s, A.Switch):
+            out.append(A.Switch(s.cond, tuple(A.Arm(a.values, _labels(a.body, used)) for a in s.arms)))
         elif isinstance(s, A.Loop):
             out.append(A.Loop(s.form, s.cond, _labels(s.body, used)))
         else:
@@ -345,8 +363,10 @@ def ends(body: tuple[A.Stmt, ...]) -> bool:
     if not body:
         return False
     s = body[-1]
-    if isinstance(s, (A.Return, A.Break, A.Continue, A.Goto)):
+    if isinstance(s, (A.Return, A.Break, A.Continue, A.Goto, A.Halt)):
         return True
+    if isinstance(s, A.Switch):
+        return any(not a.values for a in s.arms) and all(ends(a.body) and not _has(a.body, A.Break) for a in s.arms)
     return isinstance(s, A.If) and ends(s.then) and ends(s.other)
 
 
@@ -357,6 +377,10 @@ def _has(body: tuple[A.Stmt, ...], kind) -> bool:
             return True
         if isinstance(s, A.If) and (_has(s.then, kind) or _has(s.other, kind)):
             return True
+        if isinstance(s, A.Switch) and kind != A.Break:      # a `break` in a switch is the switch's own
+            inner = tuple(k for k in (kind if isinstance(kind, tuple) else (kind,)) if k is not A.Break)
+            if inner and any(_has(a.body, inner) for a in s.arms):
+                return True
     return False
 
 
@@ -384,6 +408,8 @@ def tidy(body: tuple[A.Stmt, ...], style: Style) -> tuple[A.Stmt, ...]:
                 out += [A.If(_not(c), other), *then]
             else:
                 out.append(A.If(c, then, other))
+        elif isinstance(s, A.Switch):
+            out.append(A.Switch(s.cond, tuple(A.Arm(a.values, tidy(a.body, style)) for a in s.arms)))
         elif isinstance(s, A.Loop):
             out += _loop(A.Loop(s.form, s.cond, tidy(s.body, style)))
         else:
@@ -444,6 +470,8 @@ def selects(body: tuple[A.Stmt, ...]) -> tuple[A.Stmt, ...]:
                 out.append(A.If(c.cond, (A.Assign(s.to, c.yes),), (A.Assign(s.to, c.no),)))
         elif isinstance(s, A.If):
             out.append(A.If(s.cond, selects(s.then), selects(s.other)))
+        elif isinstance(s, A.Switch):
+            out.append(A.Switch(s.cond, tuple(A.Arm(a.values, selects(a.body)) for a in s.arms)))
         elif isinstance(s, A.Loop):
             out.append(A.Loop(s.form, s.cond, selects(s.body)))
         else:
@@ -475,6 +503,8 @@ def _declare(body: tuple[A.Stmt, ...], v: A.Local) -> tuple[A.Stmt, ...]:
     if len(at) == 1:
         if isinstance(s, A.If) and not _mentions(s.cond, v) and _mentions_any(s.then, v) != _mentions_any(s.other, v):
             return (*body[:j], A.If(s.cond, _declare(s.then, v), _declare(s.other, v)), *body[j + 1:])
+        if isinstance(s, A.Switch) and not _mentions(s.cond, v) and sum(_mentions_any(a.body, v) for a in s.arms) == 1:
+            return (*body[:j], A.Switch(s.cond, tuple(A.Arm(a.values, _declare(a.body, v)) for a in s.arms)), *body[j + 1:])
         if isinstance(s, A.Loop) and (s.cond is None or not _mentions(s.cond, v)) and _first_is_assignment(s.body, v):
             return (*body[:j], A.Loop(s.form, s.cond, _declare(s.body, v)), *body[j + 1:])
     return (*body[:j], A.Declare(v, None), *body[j:])

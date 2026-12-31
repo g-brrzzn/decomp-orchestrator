@@ -12,7 +12,9 @@ from dataclasses import replace
 from recon.core import sem
 from recon.core.analysis import graph
 from recon.core.inference.signature import FLOAT, INT, CalleeOf, Convention, NotReconstructed, Signature, Slot
-from recon.core.inference.sites import is_variadic
+from recon.core.inference import dispatch as dp
+from recon.core.inference import locals as fr
+from recon.core.inference.sites import is_variadic, outgoing
 from recon.core.ir import memory as mem
 from recon.core.ir import passes
 from recon.core.ir.build import drop_dead, simplify_phis, substitute
@@ -39,9 +41,12 @@ class Unset(NotReconstructed):
     """What the function uses of a call is more than the callee's signature says it returns. `at`: the code addresses of
     the calls (each a tuple, as an operation carries them); a caller that knows another reading of those callees may take it."""
 
-    def __init__(self, code: str, at: frozenset[tuple[int, ...]]) -> None:
+    def __init__(self, code: str, at: frozenset[tuple[int, ...]], short: tuple[tuple[tuple[int, ...], int], ...] = ()) -> None:
         super().__init__(code)
         self.at = at
+        #: (a call, how many arguments it sets): what follows them is what an earlier call left, which no caller passes, so
+        #: the callee takes no more, whatever its own code hands on
+        self.short = short
 
 
 class _Edit:
@@ -132,14 +137,24 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
         from recon.core.inference.sites import variadic_site
         return variadic_site(fn, conv, o, s, seen["d"], seen["own"])
 
-    def arguments(s: Signature, names, args, ops: list[Op], at) -> list[Arg]:
+    places: dict[int, int] = {}                  # an offset of the frame -> its address, made for what a call reads there
+
+    def arguments(s: Signature, names, args, ops: list[Op], at, sp: int | None = None) -> list[Arg]:
         have = dict(zip(names, args))
         out = []
         for k, p in enumerate(s.params):
             if k >= len(conv.slots):
                 if stack_left_out:
                     break
-                raise NotReconstructed("STACK_ARGUMENTS")
+                if sp is None:
+                    raise NotReconstructed("STACK_ARGUMENTS")
+                off = outgoing(conv, sp, k)
+                if off not in places:
+                    places[off] = e.fresh(64)
+                v = e.fresh(p.width)
+                ops.append(Op("load", (v,), (places[off],), (), (), at))
+                out.append(v)
+                continue
             out.append(e.low(have[conv.place(k, p.kind)], p.width, ops, at))
         return out
 
@@ -156,7 +171,7 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
             variadic = is_variadic(s)
             if variadic:
                 s = per_site(o, s)
-            args = arguments(s, o.attr("args"), o.args[1:], ops, o.at)
+            args = arguments(s, o.attr("args"), o.args[1:], ops, o.at, o.attr("sp"))  # type: ignore[arg-type]
             back: dict[str, int] = dict(zip(o.attr("defs") or (), o.defs))  # type: ignore[call-overload]
             defs: tuple[int, ...] = ()
             after: list[Op] = []
@@ -180,7 +195,7 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
             site = () if isinstance(o.args[0], Const) and not variadic else (("site", ("site", o.at)),)
             if variadic:
                 site += (("variadic", s),)
-            ops.append(Op("call", defs, (o.args[0], *args), tuple(x for x in o.attrs if x[0] in ("state",)) + site, o.mem, o.at))
+            ops.append(Op("call", defs, (o.args[0], *args), tuple(x for x in o.attrs if x[0] in ("state", "sp")) + site, o.mem, o.at))
             ops += after
         t = b.term
         if t.kind in ("return", "tail"):
@@ -211,6 +226,9 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                     value = [e.low(value[0], result.width, ops, t.at)]  # type: ignore[union-attr]
             t = Term("return", tuple(value), (), (), (), t.at)
         blocks.append(Block(b.id, b.start, b.phis, tuple(ops), t))
+    if places:
+        made = tuple(Op(FRAME, (v,), (), (("off", off),)) for off, v in sorted(places.items()))
+        blocks[0] = replace(blocks[0], ops=(*made, *blocks[0].ops))
     return replace(fn, blocks=tuple(blocks), types=e.types, params=tuple((n, v) for n, v in fn.params if n in given))
 
 
@@ -328,10 +346,11 @@ def narrow(fn: Fn) -> Fn:
     return replace(fn, blocks=blocks, types=e.types)
 
 
-def parameters(fn: Fn, conv: Convention) -> tuple[Fn, tuple[Slot, ...]]:
+def parameters(fn: Fn, conv: Convention, stack: tuple[Slot, ...] = ()) -> tuple[Fn, tuple[Slot, ...]]:
     """Parameters by position, as wide as they are needed. A position nothing uses, before one that is used, is an integer."""
     need = _demand(fn)
     place = {n: (k, kind) for k, pair in enumerate(conv.slots) for n, kind in zip(pair, (INT, FLOAT))}
+    place |= {f"{fr.STACK}{len(conv.slots) + k}": (len(conv.slots) + k, s.kind) for k, s in enumerate(stack)}
     used: dict[int, tuple[str, int, int]] = {}
     e = _Edit(fn)
     for n, v in fn.params:
@@ -341,6 +360,8 @@ def parameters(fn: Fn, conv: Convention) -> tuple[Fn, tuple[Slot, ...]]:
         if k in used:
             raise NotReconstructed("PARAMETER_IN_TWO_LOCATIONS")
         w = next((s for s in ((32, 64) if kind == FLOAT else (8, 16, 32, 64)) if need[v] <= s), 0)
+        if kind == INT and need[v] < 8:
+            w = 32                               # a few flags of a number, not a byte: a byte is needed whole
         if not w:
             raise NotReconstructed("VECTOR_PARAMETER")
         used[k] = (kind, v, w)
@@ -424,7 +445,18 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
                 home.add(o.defs[0])
                 root[o.defs[0]] = off
             elif off >= first:
-                _fixed_places_only(o.defs[0], uses)
+                try:
+                    _fixed_places_only(o.defs[0], uses)
+                except NotReconstructed:
+                    if (off - first) % abi.word == 0 and _touched(fn, d, params, off, off + abi.word):
+                        stack.setdefault(len(conv.slots) + (off - first) // abi.word, Slot(INT, 64))
+                        continue                 # a parameter whose address is taken
+                    if off != first or len(conv.slots) - 1 not in _spilled(fn, conv, abi, d, params) or any(o.kind in ("load", "store") and (p := mem.resolve(o.args[0], d.get, params)) is not None
+                                           and p[0] == "frame" and p[1] >= first for _b, o in fn.ops()):
+                        raise
+                    # every register is a fixed parameter, the last kept in its home slot, as `va_start` of it needs, and
+                    # the list of the others starts at the first stack argument
+                    raise Variadic(len(conv.slots)) from None
         elif o.kind in ("load", "store") and o.args:
             at = mem.resolve(o.args[0], d.get, params)
             if at is None or at[0] != "frame" or at[1] < first:
@@ -474,6 +506,15 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
     return tuple(stack.get(k, Slot(INT, 64)) for k in range(len(conv.slots), top + 1))
 
 
+def _touched(fn: Fn, d: dict, params: dict, lo: int, hi: int) -> bool:
+    """Whether the function reads or writes there itself."""
+    for _b, o in fn.ops():
+        p = mem.resolve(o.args[0], d.get, params) if o.kind in ("load", "store") else None
+        if p is not None and p[0] == "frame" and lo <= p[1] < hi:
+            return True
+    return False
+
+
 def _fixed_places_only(v: int, uses: dict) -> None:
     """A stack argument's address is used only to read or write at a fixed place (by a fixed offset from it), never kept,
     handed on or indexed: else the arguments past it cannot be told (STACK_ARGUMENTS)."""
@@ -491,19 +532,39 @@ def _fixed_places_only(v: int, uses: dict) -> None:
             raise NotReconstructed("STACK_ARGUMENTS")
 
 
+def _short(fn: Fn, unset: set[int]) -> tuple[tuple[tuple[int, ...], int], ...]:
+    out = []
+    for _b, o in fn.ops():
+        if o.kind == "call" and isinstance(o.args[0], Const) and o.args[-1] in unset:
+            n = len(o.args) - 1
+            while n and o.args[n] in unset:
+                n -= 1
+            out.append((o.at, n))
+    return tuple(out)
+
+
 def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
           signature_only: bool = False) -> tuple[Fn, tuple[Slot, ...]]:
     """(the function at source level, its parameters), or NotReconstructed. With `signature_only`, only the parameters are
     wanted (D-070): what the source would still have to spell (a local in memory, a read of the machine's environment, a
     value wider than a register inside the body) does not stop them, while anything that leaves them unsure does."""
     env = _environment(fn, conv, abi) if signature_only else set()
+    if not signature_only:
+        fn = dp.unordered(dp.divisions(dp.traps(fn)))
     fn = _tidy(expose(fn, conv, callee, result, signature_only), abi)
+    taken: tuple[Slot, ...] = ()
+    if not signature_only:
+        try:
+            taken = _frame_for_signature(fn, conv, abi)
+        except Variadic:
+            raise NotReconstructed("LOCAL_IN_MEMORY") from None        # its own argument list, walked in memory
+        fn = _tidy(fr.settle(_tidy(fr.halves(fr.overflows(fn)), abi), conv, abi, taken), abi)
     for _ in range(ROUND):
         before = fn.blocks
         fn = _tidy(_cleaned(narrow(fn)), abi)
         if fn.blocks == before:
             break
-    fn, slots = parameters(fn, conv)
+    fn, slots = parameters(fn, conv, taken)
     for _ in range(ROUND):
         before = fn.blocks
         fn = _tidy(_cleaned(narrow(fn)), abi)
@@ -511,7 +572,7 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
             break
     unset = [o for _b, o in fn.ops() if o.kind == "undef" and o.defs[0] not in env]
     if unset:
-        raise Unset("READS_A_LOCATION_NOBODY_SET", frozenset(o.at for o in unset if o.at))
+        raise Unset("READS_A_LOCATION_NOBODY_SET", frozenset(o.at for o in unset if o.at), _short(fn, {o.defs[0] for o in unset}))
     if signature_only:
         try:
             stack = _frame_for_signature(fn, conv, abi)
@@ -521,7 +582,7 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
         if stack:
             slots = (*slots, *(Slot(INT, 64) for _k in range(len(slots), len(conv.slots))), *stack)
         return fn, slots
-    if any(o.kind == FRAME for _b, o in fn.ops()):
+    if any(o.kind == FRAME and not o.attr("size") for _b, o in fn.ops()):
         raise NotReconstructed("LOCAL_IN_MEMORY")
     reach = set(graph.reverse_postorder(fn.succ, 0))
     if any(isinstance(fn.types[v], int) and fn.width(v) > 64 for b in fn.blocks if b.id in reach for x in (*b.phis, *b.ops) for v in ((x.id,) if isinstance(x, Phi) else x.defs) if isinstance(fn.types.get(v), int)):

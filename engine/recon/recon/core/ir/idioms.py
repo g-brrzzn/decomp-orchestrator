@@ -561,9 +561,19 @@ def _same_equality(m: Match, a: Arg, b: Arg, first: dict[int, Arg], again: dict[
 
 # ---------------------------------------------------------------------------------------- the list
 
+#: the last function matched: its hypotheses are verified one after another
+_LAST: list[Match] = []
+
+
+def _match(fn: Fn) -> Match:
+    if not _LAST or _LAST[0].fn is not fn:
+        _LAST[:] = [Match(fn)]
+    return _LAST[0]
+
+
 def propose(fn: Fn) -> list[Hypothesis]:
     """Every hypothesis the recognisers make, in a fixed order, before any is verified."""
-    m = Match(fn)
+    m = _match(fn)
     out: list[Hypothesis] = []
     for _b, o in fn.ops():
         if o.pure and o.defs and isinstance(fn.types[o.defs[0]], int):
@@ -579,7 +589,7 @@ def verify(fn: Fn, h: Hypothesis) -> bool:
     """Whether the hypothesis is proved. A theorem's premises are checked again from the numbers it names; SMT proves the equality itself."""
     if h.proof == STRUCTURE:
         return True  # it claims a form, not an equality: the expression, if any, is the value's own operation
-    m = Match(fn)
+    m = _match(fn)
     if h.proof == THEOREM:
         x = dict(h.detail)
         if h.kind.endswith("remainder"):

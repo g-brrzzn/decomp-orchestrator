@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// What the frame holds: arguments past the registers, given and taken, objects whose address leaves, a switch, a call
+// that never returns, a structure moved whole.
+
+struct Pair {
+    long long a;
+    long long b;
+};
+
+extern "C" __declspec(noinline) int Six(int a, int b, int c, int d, int e, int f)
+{
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f;
+}
+
+extern "C" __declspec(noinline) int CallsSix(int a, int b)
+{
+    return Six(a, b, 3, 4, b, a) * 2;
+}
+
+extern "C" __declspec(noinline) void Fill(int* p, int n)
+{
+    for (int i = 0; i < n; i++) {
+        p[i] = i * n;
+    }
+}
+
+extern "C" __declspec(noinline) int OneLocal(int n)
+{
+    int x;
+    Fill(&x, 1);
+    return x + n;
+}
+
+extern "C" __declspec(noinline) int LocalArray(int n)
+{
+    int v[8];
+    Fill(v, 8);
+    return v[n & 7];
+}
+
+extern "C" __declspec(noinline) void Read(Pair* p, int n)
+{
+    p->a += n;
+    p->b -= n;
+}
+
+extern "C" __declspec(noinline) long long LocalStruct(int n)
+{
+    Pair p;
+    p.a = n;
+    p.b = 7;
+    Read(&p, n);
+    return p.a * p.b;
+}
+
+extern "C" __declspec(noinline) void Copy(Pair* to, const Pair* from)
+{
+    *to = *from;
+}
+
+extern "C" __declspec(noinline) int Choose(int k, int x)
+{
+    switch (k) {
+    case 0: return Six(x, 1, 1, 1, 1, 1);
+    case 1: return x * 3;
+    case 2: return x - 7;
+    case 3: return x ^ 0x55;
+    case 4: return x / 3;
+    case 5: return x << 4;
+    default: return -1;
+    }
+}
+
+__declspec(noreturn) __declspec(noinline) void Stop(int code)
+{
+    for (;;) {
+        *reinterpret_cast<volatile int*>(0x1000) = code;
+    }
+}
+
+extern "C" __declspec(noinline) int OrStop(int x)
+{
+    if (x < 0) {
+        Stop(x);
+    }
+    return x * 5;
+}
+
+extern "C" __declspec(noinline) float Greater(float a, float b)
+{
+    return a > b ? a : b;
+}
+
+extern "C" double fabs(double);
+
+extern "C" __declspec(noinline) float Size(float a)
+{
+    return (float)fabs(a);
+}
+
+extern "C" __declspec(noinline) float Turned(const float* p)
+{
+    return -*p;
+}
+
+extern "C" __declspec(noinline) float Nothing(const Pair*)
+{
+    return 0.0f;
+}
+
+extern "C" __declspec(noinline) bool Flag(const unsigned char* p)
+{
+    return (p[4] & 2) == 2;
+}

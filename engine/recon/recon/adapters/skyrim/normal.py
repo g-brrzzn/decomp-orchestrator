@@ -30,13 +30,13 @@ def with_fragments(image: PinnedImage, rva: int, n: int) -> int:
     return end - rva
 
 
-def normal_form(image: PinnedImage, validated: frozenset[str] | None, rva: int, n: int, kept=None) -> Fn:
+def normal_form(image: PinnedImage, validated: frozenset[str] | None, rva: int, n: int, kept=None, probe=None) -> Fn:
     """The admitted normal form of the function at `rva`, `n` bytes long, or NotReconstructed. `kept(address)`: what a
     call of the function there leaves as it was (`x64_msvc/writes.py`); it depends on the callees' code, which the
-    caller's key must then cover (`PackFacts.key`)."""
+    caller's key must then cover (`PackFacts.key`). `probe(address)`: whether the function there is the stack probe."""
     n = with_fragments(image, rva, n)
     entries = [(b, e, uw.read_unwind(image.read, u)) for b, e, u in image.runtime_functions() if rva <= b < rva + n]
-    a = pg.analyse(image.read(rva, n), rva, image.image_base, validated, entries, kept)
+    a = pg.analyse(image.read(rva, n), rva, image.image_base, validated, entries, kept, probe)
     if isinstance(a, pg.Refusal):
         raise NotReconstructed(a.code)
     fn = pg.to_ir(a, image.image_base, entries, image.read, image.imported_through)

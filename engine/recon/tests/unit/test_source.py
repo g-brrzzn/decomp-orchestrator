@@ -264,7 +264,7 @@ def test_the_negation_of_a_floating_comparison_is_not_the_opposite_comparison():
 
 # ------------------------------------------------------------------------------------ text
 
-@pytest.mark.parametrize("bits,width,text", [(0x3F800000, 32, "1.0f"), (0x3E800000, 32, "0.25f"), (0x7F7FFFFF, 32, "3.4028235e+38f"), (0x00000001, 32, "1e-45f"), (0x80000000, 32, "-0.0f"),
+@pytest.mark.parametrize("bits,width,text", [(0x3F800000, 32, "1.0f"), (0x3E800000, 32, "0.25f"), (0x7F7FFFFF, 32, "3.40282347e+38f"), (0x00000001, 32, "1e-45f"), (0x80000000, 32, "-0.0f"),
                                              (0x3FB999999999999A, 64, "0.1"), (0x4340000000000000, 64, "9007199254740992.0")])
 def test_floating_literals_are_exact(bits, width, text):
     import struct

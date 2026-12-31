@@ -102,6 +102,39 @@ Stack arrays, structures and address-taken scalars: a frame region becomes a loc
 accessed width, or a structure whose members are the accessed offsets), passed by address where its address leaves.
 The IR already models frame regions (`analysis/frame.py`, `ir/memory.py`); the refusal is in lowering and the emitter.
 
+Done (G4), with what stood behind it:
+
+- `inference/locals.py`: a place of the frame only read and written at a fixed offset is a value; one whose address leaves
+  starts an object, which runs to the next such place or the end of the locals (`frame-objects-apart` is stated when
+  there are several). Arguments on the stack are parameters and arguments like the others. A word written where a call's
+  next argument would be is passed or refused, never dropped.
+- The execution check compares what the function's objects hold at every call, and lets a callee write to one it is handed.
+- 16-byte moves are two of 8 bytes; the overflow test of `new T[n]` is a comparison; `idiv` of an extended value is 64-bit.
+- An address with no member, element or object of its own is written through a cast of the number, as is a value used as
+  two kinds (a union); a member's address is `&p->member`; a floating value's bits are read through a union.
+- Addresses of the image are written as objects (`g_dataN`), not as numbers, so the compiler loads them as the target does.
+- A `switch` is written as one: its cases are the indexes its guard lets through, computed one by one (`dispatch.py`).
+- A callee followed by a breakpoint is declared `noreturn`. A result of which only the low byte is given is a byte.
+- `__chkstk` is recognised by its code, so a frame larger than a page has a known height.
+- Call sites: an entry value moved to another argument location is the caller's own (the object of a virtual call); an
+  argument a caller leaves to chance is none the callee takes; a register of which only the low byte is given is a byte;
+  a parameter needed for a few flags only is an `int`. Readings of a cycle that go round are widened until they settle.
+
+Then, results: a value left in a result register that nothing else uses is returned. The greater of two floats, a sign
+taken off or turned (`fabs`, `-x`), a constant alone and a byte computed as one are read so; an argument moved to `rax`
+(`return *this`) comes before a floating value left in `xmm0`. Short of a byte-match, the form kept is one that returns
+what the code says best, not a nearer one that returns something else. No execution check can see a result that a
+reading leaves out: decorated names in the lab's map are the measure of it.
+
+Measured, with the results above: 533 -> 969 byte-matched, 50.3% -> 93.9% of functions and 13.4% -> 74.3% of bytes with
+source; no function ended at a lower level than at `696bd63`. Of 794 functions with source whose decorated name says
+they return a value, 33 are still written `void` (18 of 480 at `696bd63`): `RayCast`, `set_value` (a truth value on some
+paths only) and structures returned through a pointer are the kinds.
+
+What is left without source is 121 functions, a quarter of the bytes: `READS_A_LOCATION_NOBODY_SET` 23, `INDIRECT_CALL`
+22 (tail jumps that pass on what was given), `VECTOR_VALUE` 21, `CALLEE_SIGNATURE_UNKNOWN` 21. The byte-match frontier
+(G6) is now the larger one: 889 functions compile and differ.
+
 ### G5. Switch tables (7% of bytes)
 
 `x64_msvc/switch.py` reads MSVC jump tables for the game; find why the lab's (DLL, `__ImageBase`-relative tables, byte

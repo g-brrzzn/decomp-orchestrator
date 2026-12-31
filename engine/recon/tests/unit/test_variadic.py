@@ -52,7 +52,10 @@ def test_a_call_of_a_variadic_function_passes_what_its_site_sets(name, target, d
     assert "..." in (out / "out" / row["source"]).read_text()
 
 
-def test_a_call_with_arguments_on_the_stack_is_refused_never_written_short(target, done):
-    rows, _out = done
+def test_a_call_with_arguments_on_the_stack_passes_every_one(target, done):
+    rows, out = done
     row = rows[hex(target.s.names["Four"][0])]                      # Sum(4, a, b, c, d): d goes on the stack
-    assert (row["state"], row["reason"]) == ("NONE", "LOCAL_IN_MEMORY")
+    assert row["state"] in ("BYTE_MATCHED", "COMPILED"), (row["state"], row["reason"], row.get("detail"))
+    text = (out / "out" / row["source"]).read_text()
+    call = next(x for x in text.splitlines() if "Function" in x and "(4, " in x)
+    assert call.count(",") == 4 and all(f"arg{k}" in call for k in (1, 2, 3, 4)), text

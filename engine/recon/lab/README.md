@@ -55,7 +55,8 @@ All five projects, 1,986 functions, 3 jobs, default budgets. "Source" is the fir
 | + overloaded imports declared from C, variadic functions and their calls, tail jumps through values with arguments (G3) | 500 (25.2%) | 45.3% | 10.8% | 451 | 20 |
 | + switches read from the whole graph, switch leaves found, the `setjmp` intrinsic's import (G5) | 500 (25.2%) | 45.3% | 10.8% | 445 | 20 |
 | + what a call leaves as it was (callee-specific clobbers), a callee's open result taken by the caller that uses it | 502 (25.3%) | 46.0% | 11.0% | 397 | 20 |
-| + a cycle's members keep their last reading until it settles, open and wider results taken by the callers that use them | **533 (26.8%)** | **50.3%** | **13.4%** | 137 | 20 |
+| + a cycle's members keep their last reading until it settles, open and wider results taken by the callers that use them | 533 (26.8%) | 50.3% | 13.4% | 137 | 20 |
+| + arguments and objects of the frame (G4), `switch`, addresses as objects, casts where no member fits, results nothing else uses | **969 (48.8%)** | **93.9%** | **74.3%** | 21 | 22 |
 
 No function byte-matched by an earlier engine was lost at any step. A run analyses the whole program once, into a store
 every shard reads.

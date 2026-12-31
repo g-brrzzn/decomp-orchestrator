@@ -12,12 +12,14 @@ from dataclasses import dataclass, field
 from typing import Iterator, Union
 
 from recon.core.inference.signature import FLOAT, INT, Evidence, NotReconstructed, Signature, Slot
-from recon.core.ir.model import Arg, Const, Fn, Op, Phi
+from recon.core.ir.model import FRAME, Arg, Const, Fn, Op, Phi
 
 #: the weight of a declared sign: more than any count of uses can reach
 DECLARED = 1 << 20
 
 M64 = (1 << 64) - 1
+#: no member lies this far from the start of its object
+FAR = 1 << 31
 
 
 def signed(v: int, w: int) -> int:
@@ -118,6 +120,13 @@ class Address:
     scale: int = 0
 
 
+def sign_of(o: Op, w: int) -> str:
+    """"-" for an operation that turns the top bit, "fabs" for one that clears it, else ""."""
+    if w not in (32, 64) or len(o.args) != 2 or not isinstance(o.args[0], int) or not isinstance(o.args[1], Const):
+        return ""
+    return {("xor", 1 << w - 1): "-", ("and", (1 << w - 1) - 1): "fabs"}.get((o.kind, o.args[1].value), "")
+
+
 class Types:
     def __init__(self, fn: Fn, signature: Signature, callees: dict[int, Signature], flip: frozenset[int] = frozenset(), own: int = -1) -> None:
         """`flip`: open signs to take the other way, by position among the open ones. `own`: the address the function calls itself by."""
@@ -129,6 +138,10 @@ class Types:
         self.vars: dict[int, Var] = {}
         self.params: dict[tuple[int, int], Var] = {}     # (callee or -1, position) -> its variable; position -1: the result
         self.globals: dict[int, Var] = {}
+        #: what is accessed at an address that is no member, element or object: by the address value and the width
+        self.loose: dict[tuple[Arg, int], Var] = {}
+        #: accesses (address value, width) of what is used here as another type than there (a union): each has its own type
+        self.apart: set[tuple[Arg, int]] = set()
         self.count = 0
         self.d = {v: o for v, (_b, o) in fn.defining().items()}
         self.layouts: dict[int, Pointee] = {}
@@ -267,6 +280,8 @@ class Types:
         off = signed(off & M64, 64)
         if not terms:
             return Address(None, off & M64)
+        if abs(off) >= FAR:
+            raise NotReconstructed("ADDRESS_FORM")       # an index from an object of the image, not a member of one
         if len(terms) == 1 and terms[0][1] == 1:
             return Address(terms[0][0], off)
         if len(terms) == 2:
@@ -281,13 +296,24 @@ class Types:
                 return Address(y, off, x, f)
         raise NotReconstructed("ADDRESS_FORM")
 
+    def form(self, a: Arg) -> Address | None:
+        """`address`, or None when the address has no such form (it is then written as the number it is)."""
+        try:
+            return self.address(a)
+        except NotReconstructed:
+            return None
+
     def _is_index(self, a: int) -> bool:
         o = self.d.get(a)
         return isinstance(o, Op) and o.kind in ("sext", "zext")
 
     def access(self, a: Arg, w: int) -> Var:
         """The variable of what an access of `w` bits at the address reads or writes."""
-        x = self.address(a)
+        x = self.form(a)
+        if x is None:
+            if (a, w) not in self.loose:
+                self.loose[a, w] = self.new(w)
+            return self.find(self.loose[a, w])
         if x.base is None:
             at = x.offset
             if at not in self.globals:
@@ -312,6 +338,7 @@ class Types:
         for n, v in fn.params:
             self.unify(self.of(v), self.slot(-1, int(n[1:]), self.sig.params[int(n[1:])]))
         steps: list[Op] = []
+        self.signs: list[Op] = []            # operations that take a sign off or turn it, if the value is a floating one
         for b in fn.blocks:
             for p in b.phis:
                 if p.region is None:
@@ -323,8 +350,14 @@ class Types:
             if b.term.kind == "return" and b.term.args and isinstance(b.term.args[0], int):
                 assert self.sig.result is not None
                 self.unify(self.slot(-1, -1, self.sig.result), self.of(b.term.args[0]))
-        for _ in range(2):           # an addition is a step of a pointer once the pointer is known
-            for o in steps:
+        for _ in range(2):
+            for o in self.signs:
+                a, r = self.of(o.args[0]), self.of(o.defs[0])  # type: ignore[arg-type]
+                if "float" in (a.kind, r.kind) and "pointer" not in (a.kind, r.kind):
+                    a.kind = r.kind = "float"
+        known = -1
+        while known != (known := sum(self.find(v).kind == "pointer" for v in self.vars.values())):
+            for o in steps:          # an addition is a step of a pointer once the pointer is known
                 self._step(o)
         self._flags()
 
@@ -353,8 +386,10 @@ class Types:
                     self.of(x).number = True
                     self.of(x).sum |= sums
 
-        if k == "load":
-            self.unify(self.of(o.defs[0]), self.access(o.args[0], fn.width(o.defs[0])))
+        if k == FRAME:                   # an object of the function's own: its address
+            self.pointer(self.of(o.defs[0]))
+        elif k == "load":
+            self._moved(o.args[0], o.defs[0])
         elif k == "store":
             w = fn.width(o.args[1])
             if isinstance(o.args[1], Const) and self._split(o.args[0], w):
@@ -362,9 +397,10 @@ class Types:
                     n = w // self._split(o.args[0], w)
                     self._member_at(o.args[0], j * n // 8, n)
                 return
-            v = self.access(o.args[0], w)
             if isinstance(o.args[1], int):
-                self.unify(v, self.of(o.args[1]))
+                self._moved(o.args[0], o.args[1])
+            else:
+                self.access(o.args[0], w)
         elif k == "call":
             target = o.args[0]
             key = o.attr("site") or target.value  # type: ignore[union-attr]
@@ -431,6 +467,8 @@ class Types:
                 steps.append(o)
         elif k in ("mul", "neg", "not", "shl"):
             computed(*o.args, *o.defs, sums=k in ("mul", "neg"))
+        elif k in ("and", "xor") and sign_of(o, fn.width(o.defs[0])):
+            self.signs.append(o)
         elif k in ("and", "or", "xor"):
             if any(isinstance(a, Const) for a in o.args):
                 for x in (*o.args, *o.defs):
@@ -438,10 +476,20 @@ class Types:
                         vote(x, False)
             computed(*o.args, *o.defs)
 
+    def _moved(self, at: Arg, v: int) -> None:
+        """A value read from, or written to, the address: one type for both, unless they are of kinds that exclude each other."""
+        w = self.fn.width(v)
+        try:
+            self.unify(self.of(v), self.access(at, w))
+        except NotReconstructed as e:
+            if e.code != "CONFLICTING_TYPES":
+                raise
+            self.apart.add((at, w))
+
     def _split(self, a: Arg, w: int) -> int:
         """Into how many members a constant store goes: one, unless it lies across the natural alignment of its width."""
-        x = self.address(a)
-        if x.base is None or x.index is not None or w < 16:
+        x = self.form(a)
+        if x is None or x.base is None or x.index is not None or w < 16:
             return 0
         n = 1
         while w // n > 8 and x.offset % (w // n // 8):
@@ -463,6 +511,8 @@ class Types:
         p, r = self.of(a), self.of(o.defs[0])
         if p.kind != "pointer" and r.kind != "pointer":
             return
+        if p is not r and p.kind == "pointer" and r.kind == "" and not r.flag:
+            self.pointer(r)          # a constant from a pointer: a pointer to something in what it points to
         if p is r:
             self.pointer(p).steps.add(abs(signed(b.value, 64)))
 
@@ -498,7 +548,7 @@ class Types:
         return sorted(out)
 
     def _all(self) -> Iterator[Var]:
-        for v in (*self.vars.values(), *self.params.values(), *self.globals.values()):
+        for v in (*self.vars.values(), *self.params.values(), *self.globals.values(), *self.loose.values()):
             yield self.find(v)
         for p in self._pointees():
             for m in p.members.values():
@@ -561,30 +611,38 @@ class Types:
 
     def layout(self, n: int) -> Layout:
         p = self.layouts[n]
+        members = self._members(p)
+        return Layout(n, tuple(members), self._size(p, members))
+
+    def _members(self, p: Pointee) -> list[Member]:
+        """The members of a class: the accesses that a class can have side by side. One before its start, across another or
+        off its own alignment is no member: it is written through the bytes at its offset (D-063)."""
         members = []
         end = 0
         for off in sorted(p.members):
             t = self.ctype(p.members[off])
-            if off < 0:
-                raise NotReconstructed("LAYOUT_CONFLICT")
-            if off < end:
-                continue        # it lies across the one before: not a member of the layout, as an access of another width (D-063)
             size = t.width // 8
-            if off % size:
-                raise NotReconstructed("MISALIGNED_MEMBER")
+            if off < end or off % size:
+                continue
             end = off + size
             members.append(Member(off, t))
-        size = min(p.steps) if p.steps else None
-        if size is not None and (size < end or any(s % size for s in p.steps)):
-            raise NotReconstructed("LAYOUT_CONFLICT")
-        return Layout(n, tuple(members), size)
+        return members
+
+    def _size(self, p: Pointee, members: list[Member]) -> int | None:
+        """The size of a class, when its pointers step by one that holds its members and that every step is a multiple of."""
+        if not p.steps:
+            return None
+        size = min(p.steps)
+        end = members[-1].offset + members[-1].type.width // 8 if members else 0
+        align = max((m.type.width // 8 for m in members), default=1)
+        return None if size < end or size % align or any(s % size for s in p.steps) else size
 
     def step(self, p: Pointee) -> int | None:
         """How many bytes one step of the pointer is, when anything says it."""
         p = self.target(p)
         if self.is_scalar(p):
             return self.find(p.members[0]).width // 8
-        return min(p.steps) if p.steps else None
+        return self._size(p, self._members(p))
 
 
-__all__ = ["Address", "BOOL", "Bool", "CType", "Float", "INT", "Int", "Layout", "Member", "Named", "Phi", "Pointee", "Ptr", "Types", "VOID", "Var", "Void", "signed"]
+__all__ = ["Address", "BOOL", "Bool", "CType", "Float", "INT", "Int", "Layout", "Member", "Named", "Phi", "Pointee", "Ptr", "Types", "VOID", "Var", "Void", "sign_of", "signed"]

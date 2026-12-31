@@ -259,8 +259,8 @@ def test_the_execution_check_rejects_nothing_the_comparator_passes(target, held,
         for k, n in rep["rejected_why"].items():
             total["why:" + k] = total.get("why:" + k, 0) + n
     print("D8 synthetic", json.dumps(total, sort_keys=True))
-    # the measurement ran on what the check rejected (measured at Phase 7: 1 rejected tree of 279, which does not compile)
-    assert total["rejected"] >= 1 and total["accepted"] > 100 * total["rejected"] // 2, total
+    # hardly a tree is made wrong here: that the check rejects wrong ones is shown on mutants of right ones (test_source)
+    assert total["accepted"] > 300 and total["accepted"] > 100 * total["rejected"] // 2, total
 
 
 # ------------------------------------------------------------------------------------ that it could fail

@@ -155,6 +155,32 @@ def test_a_caller_that_uses_the_upper_half_of_a_32_bit_result_reads_the_callee_a
         assert g.lowered(cd.Choice())[2][BASE + 0x6000].result == Slot(INT, width)
 
 
+def test_a_caller_that_leaves_an_argument_to_chance_shows_the_callee_does_not_take_it():
+    """h(p, q) hands q on to what p points to; g calls h with p only, after another call: q is what that call left."""
+    h = Asm(0x6000)(T.sub_rsp(40))(T.mov_rr(R.R8, R.RCX))(I.create_mem(C.CALL_RM64, mem(R.RCX)))(T.add_rsp(40))(T.ret())
+    other = Asm(0x7000)(T.load(R.RDX, mem(R.RCX)))(T.load(R.RAX, mem(R.RDX)))(T.ret())
+    g = Asm(0x3000)(T.push(R.RBX))(T.sub_rsp(32))(T.mov_rr(R.RBX, R.RCX))
+    g.branch(C.CALL_REL32_64, 0x7000)
+    g(T.mov_rr(R.RCX, R.RBX))
+    g.branch(C.CALL_REL32_64, 0x6000)
+    g(T.add_rsp(32))(T.pop(R.RBX))(T.ret())
+    p = program(h, other, g, kept=False)
+    assert len(p.signature(BASE + 0x6000).params) == 2
+    s = p.signature(BASE + 0x3000)
+    assert s is not None and s.params == (Slot(INT, 64),)
+    c = cd.Generator(p, BASE + 0x3000).make(cd.Choice(), set())
+    assert c is not None and c.verdict.agree and "Function6000(arg1)" in c.unit.text
+
+
+def test_an_entry_value_moved_to_another_argument_is_the_callers_own():
+    """f(a, b): b->slot(b): the object is moved from the second argument to the first, which makes it an argument."""
+    f = Asm(0x3000)(T.sub_rsp(40))(T.load(R.RAX, mem(R.RDX)))(T.mov_rr(R.RCX, R.RDX))(I.create_mem(C.CALL_RM64, mem(R.RAX, 16)))
+    f(T.add_rsp(40))(T.ret())
+    p = program(f, kept=False)
+    (s,) = cd.indirect_signatures(p.normal(BASE + 0x3000), SOURCE).values()
+    assert s.params == (Slot(INT, 64),)
+
+
 def test_a_member_of_a_cycle_that_cannot_be_read_does_not_take_what_does_not_call_it():
     """a <-> b, and a also calls itself through c, which reads a register nothing set: c has no signature, so a, which
     calls it, has none, and b, which calls a, has none; the reasons say which is the root."""

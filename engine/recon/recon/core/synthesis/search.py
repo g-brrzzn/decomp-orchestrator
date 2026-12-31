@@ -97,7 +97,7 @@ def reconstruct(program: Program, at: int, shop: Workshop, budget: bg.Budget | N
     out.counters = n
     seen: set[str] = set()
     done = 0
-    best: tuple[int, int, int] | None = None
+    best: tuple[bool, int, int, int] | None = None
     with bg.active(b):
         try:
             for r in Generator(program, at).stages():
@@ -127,8 +127,10 @@ def reconstruct(program: Program, at: int, shop: Workshop, budget: bg.Budget | N
                     order.append((j.distance, j.unknown, k))
                 done += len(take)
                 for dist, unknown, k in sorted(order):
-                    if best is None or (dist, unknown, k) < best:
-                        best = (dist, unknown, k)
+                    # short of the target, a form that returns what the code says best comes before a nearer one that does not
+                    rank = (dist > 0 and r.candidates[k].choice.result > 0, dist, unknown, k)
+                    if best is None or rank < best:
+                        best = rank
                         if out.state != COMPILED:
                             out.state, out.reason = COMPILED, "NO_MATCH"
                         out.candidate, out.nearest = r.candidates[k], dist

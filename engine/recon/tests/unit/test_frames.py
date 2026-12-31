@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The frame read as the source saw it (plan G4): arguments on the stack, objects whose address leaves, structures moved
+whole; and a `switch` and a call that never returns written as such. Compiled, reconstructed blind, compiled again."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("iced_x86", reason="needs the private venv (engine/recon/scripts/setup-venv.sh)")
+pytest.importorskip("z3", reason="needs the private venv (engine/recon/scripts/setup-venv.sh)")
+
+sys.path.insert(0, str(Path(__file__).parent))
+import asm as T  # noqa: E402
+from asm import BASE, Asm, C, I, R, mem  # noqa: E402
+from test_end_to_end import _build, engine  # noqa: E402
+
+SOURCE = "frames.cpp"
+HAS_SOURCE = ("BYTE_MATCHED", "COMPILED")
+
+
+@pytest.fixture(scope="module")
+def target(toolchain, upstream_worktree, tmp_path_factory):
+    return _build(toolchain, upstream_worktree, tmp_path_factory.mktemp("frames"), (SOURCE,), SOURCE)
+
+
+@pytest.fixture(scope="module")
+def done(target, toolchain, upstream_worktree, tmp_path_factory):
+    out = tmp_path_factory.mktemp("engine")
+    p, res = engine(target, toolchain, upstream_worktree, out)
+    assert res is not None, p.stderr[-2000:]
+    return {r["rva"]: r for r in res["functions"]}, out
+
+
+@pytest.mark.parametrize("name, says", [
+    ("Six", "arg6"), ("CallsSix", ", 3, 4, "), ("OneLocal", "&local1"), ("LocalArray", "local1["), ("LocalStruct", "Class1 local1;"),
+    ("Copy", "arg2->"), ("Choose", "switch ("), ("OrStop", "__declspec(noreturn)"),
+])
+def test_what_the_frame_holds_is_written_as_the_source_has_it(name, says, target, done):
+    rows, out = done
+    row = rows[hex(target.s.names[name][0])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("detail"), row.get("refused"))
+    assert row["execution"]["complete"] > 0
+    text = (out / "out" / row["source"]).read_text()
+    assert says in text, text
+
+
+@pytest.mark.parametrize("name, says", [
+    ("Greater", "float Function"), ("Size", "fabs(arg1)"), ("Turned", "return -*arg1;"), ("Nothing", "return 0.0f;"), ("Flag", "char Function"),
+])
+def test_a_value_left_only_to_be_returned_is_returned(name, says, target, done):
+    """The greater of two, a size, a turned sign, a constant and a byte: nothing else uses what is in the result register."""
+    rows, out = done
+    row = rows[hex(target.s.names[name][0])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("detail"), row.get("refused"))
+    text = (out / "out" / row["source"]).read_text()
+    assert says in text and "void Function" not in text, text
+
+
+def test_a_fifth_argument_the_callee_never_reads_is_passed_all_the_same():
+    """h(a, b, c, d) as its own code says; g writes a fifth argument for it, so g calls it with five."""
+    from recon.core.synthesis import candidates as cd
+    from test_kept import program
+
+    h = Asm(0x6000)(I.create_reg_mem(C.LEA_R64_M, R.RAX, mem(R.RCX, 0, R.RDX)))(I.create_reg_reg(C.ADD_R64_RM64, R.RAX, R.R8))
+    h(I.create_reg_reg(C.ADD_R64_RM64, R.RAX, R.R9))(T.ret())
+    g = Asm(0x3000)(T.sub_rsp(56))(I.create_mem_i32(C.MOV_RM32_IMM32, mem(R.RSP, 32), 9))
+    g.branch(C.CALL_REL32_64, 0x6000)
+    g(T.add_rsp(56))(T.ret())
+    p = program(h, g, kept=False)
+    assert len(p.signature(BASE + 0x6000).params) == 4
+    x = cd.Generator(p, BASE + 0x3000).make(cd.Choice(), set())
+    assert x is not None and x.verdict.agree and "(arg1, arg2, arg3, arg4, 9)" in x.unit.text
+
+
+def test_the_check_sees_what_an_object_holds_when_its_address_is_handed_on():
+    """f(n): p = {n, 7}; h(&p). A tree without the store of 7 passes h another object, and is rejected."""
+    from recon.core.structuring import ast as A
+    from recon.core.structuring import evaluate as ev
+    from recon.core.synthesis import candidates as cd
+    from recon.core.synthesis.candidates import objects_of, size_of
+    from test_kept import program
+
+    h = Asm(0x6000)(T.load(R.RAX, mem(R.RCX)))(I.create_reg_mem(C.ADD_R64_RM64, R.RAX, mem(R.RCX, 8)))(T.ret())
+    f = Asm(0x3000)(T.sub_rsp(56))(T.store(mem(R.RSP, 32), R.RCX))(I.create_mem_i32(C.MOV_RM64_IMM32, mem(R.RSP, 40), 7))
+    f(I.create_reg_mem(C.LEA_R64_M, R.RCX, mem(R.RSP, 32)))
+    f.branch(C.CALL_REL32_64, 0x6000)
+    f(T.add_rsp(56))(T.ret())
+    p = program(h, f, kept=False)
+    g = cd.Generator(p, BASE + 0x3000)
+    x = g.make(cd.Choice(), set())
+    assert x is not None and x.verdict.agree
+    low, sig, callees = g.lowered(cd.Choice())
+    assert len(objects_of(low)) == 1
+    stores = [s for s in x.body.stmts if isinstance(s, A.Assign) and s.value == A.Num(7, s.value.type)]
+    assert len(stores) == 1
+    bad = A.Body(x.body.params, x.body.result, tuple(s for s in x.body.stmts if s is not stores[0]))
+    v = ev.compare(bad, g.fn, p.conv, sig, callees, size_of(x.types), p.image, objects=objects_of(low))
+    assert not v.agree and v.why == "calls differ"

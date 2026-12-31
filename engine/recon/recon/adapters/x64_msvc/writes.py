@@ -25,6 +25,17 @@ REGISTERS = frozenset(VOLATILE) | frozenset(VOLATILE_VECTOR)
 RESULTS = CALLING.results
 
 
+#: how `__chkstk` starts (it keeps r10 and r11 below its caller's stack), and its read of the stack's limit (gs:[10h])
+PROBE_START, PROBE_LIMIT = bytes.fromhex("4883ec104c8914244c895c2408"), bytes.fromhex("654c8b1c2510000000")
+PROBE_SIZE = 0x60
+
+
+def is_stack_probe(code: bytes) -> bool:
+    """Whether the function is the compiler's stack probe, called before a frame larger than a page with its size in rax:
+    it touches the pages the frame will use and leaves every register and the stack pointer as they were."""
+    return len(code) <= PROBE_SIZE and code.startswith(PROBE_START) and PROBE_LIMIT in code
+
+
 class Writes:
     """`read(rva, n)`: the image's bytes; `extent(rva)`: the length of the function starting there, or None."""
 
@@ -123,4 +134,4 @@ class Writes:
         return frozenset(out), frozenset(callees)
 
 
-__all__ = ["REGISTERS", "Writes"]
+__all__ = ["REGISTERS", "Writes", "is_stack_probe"]

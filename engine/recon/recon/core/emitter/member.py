@@ -165,6 +165,10 @@ class MemberEmitter(Emitter):
         return super().num(x)
 
     def _e(self, x: A.Expr) -> tuple[str, int]:
+        if isinstance(x, A.Object):
+            raise NotReconstructed("LOCAL_IN_MEMORY")        # an object of its own in a member function: not written yet
+        if isinstance(x, A.Bits) or isinstance(x, A.Unary) and x.op == "fabs":
+            raise NotReconstructed("INTEGER_VIEW_OF_ANOTHER_TYPE")
         if isinstance(x, A.Global) and self.thread_local(x.address):
             if x.address in self.mixed or x.address in self.globals and self.globals[x.address][1] != x.type:
                 raise NotReconstructed("LAYOUT_CONFLICT")

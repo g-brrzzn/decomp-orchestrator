@@ -71,6 +71,7 @@ class NotReconstructed(ValueError):
 
 
 CalleeOf = Callable[[Arg], "Signature | None"]   # the target of a call -> its signature, when there is one
+ConstantOf = Callable[[int, int], "int | None"]   # (address, width) -> the bits of read-only memory there
 
 # ---------------------------------------------------------------------------------------- what is computed
 
@@ -199,7 +200,37 @@ def _zero_above(fn: Fn, d: Mapping[int, object], a: Arg, w: int) -> bool:
     return value[a]  # type: ignore[index]
 
 
-def _float_width(fn: Fn, d: Mapping[int, object], vals: list[Arg], callee: CalleeOf) -> int:
+def _low_byte_set(fn: Fn, d: Mapping[int, object], a: Arg) -> bool:
+    """Whether the value is an older one with only its low byte given (`mov al, 1`): what lies above is what was there."""
+    seen: set[int] = set()
+    todo = [a]
+    while todo:
+        x = todo.pop()
+        o = d.get(x) if isinstance(x, int) and x not in seen else None
+        if o is None:
+            continue
+        seen.add(x)  # type: ignore[arg-type]
+        if isinstance(o, Phi):
+            todo += [y for _k, y in o.args]
+        elif isinstance(o, Op):
+            if o.kind in ("trunc", "zext") and fn.width(o.args[0]) >= 16:
+                todo.append(o.args[0])
+            elif o.kind == "or" and isinstance(o.args[1], Const) and o.args[1].value < 256:
+                todo.append(o.args[0])
+            elif o.kind == "or":
+                todo += o.args
+            elif o.kind == "and" and isinstance(o.args[1], Const) and not isinstance(o.args[0], Const):
+                w = fn.width(x)
+                if o.args[1].value == (1 << w) - 256:
+                    return True
+    return False
+
+
+#: 16-byte masks by which the compiler takes the sign of a floating value off, or turns it: the width of an element
+SIGN_MASKS = {sum(m << w * k for k in range(128 // w)): w for w in (32, 64) for m in ((1 << w - 1) - 1, 1 << w - 1)}
+
+
+def _float_width(fn: Fn, d: Mapping[int, object], vals: list[Arg], callee: CalleeOf, constant: ConstantOf) -> int:
     """32 or 64: the width at which the lowest element is made; 0 when nothing says it is floating point."""
     made: set[int] = set()
     seen: set[int] = set()
@@ -218,10 +249,18 @@ def _float_width(fn: Fn, d: Mapping[int, object], vals: list[Arg], callee: Calle
             elif o.kind == "cat":
                 walk(o.args[1])
             elif o.kind == "ite":
+                c = d.get(o.args[0])
+                if isinstance(c, Op) and c.kind in ("flt", "fle", "feq"):
+                    made.add(fn.width(c.args[0]))        # the lesser or the greater of two
                 walk(o.args[1])
                 walk(o.args[2])
-            elif o.kind in ("zext", "trunc", "and", "or"):
+            elif o.kind in ("zext", "trunc", "and", "or", "xor"):
                 for x in o.args:
+                    m = d.get(x) if o.kind in ("and", "xor") else None
+                    if isinstance(m, Op) and m.kind == "load" and fn.width(x) == 128 and isinstance(m.args[0], Const):
+                        if (w := SIGN_MASKS.get(constant(m.args[0].value, 128) or 0)) is not None:
+                            made.add(w)
+                        continue
                     walk(x)
             elif o.kind == "call":
                 sig = callee(o.args[0])
@@ -260,8 +299,15 @@ def _by_chance(d: Mapping[int, object], uses: Mapping[int, int], given: Mapping[
     return True
 
 
-def results(fn: Fn, conv: Convention, callee: CalleeOf) -> list[tuple[Slot | None, Evidence]]:
-    """What the function may return, best supported first."""
+def _byte_computed(d: Mapping[int, object], fn: Fn, a: Arg) -> bool:
+    """Whether the value is a byte computed as one and widened: arithmetic on an `int` would be done on the whole register."""
+    o = d.get(a) if isinstance(a, int) else None
+    x = d.get(o.args[0]) if isinstance(o, Op) and o.kind == "zext" and isinstance(o.args[0], int) and fn.width(o.args[0]) == 8 else None
+    return isinstance(x, Op) and x.kind in ("and", "or", "xor", "lshr", "shl", "add", "sub")
+
+
+def results(fn: Fn, conv: Convention, callee: CalleeOf, constant: ConstantOf = lambda at, w: None) -> list[tuple[Slot | None, Evidence]]:
+    """What the function may return, best supported first. `constant`: the bits of read-only memory, or None."""
     low = computed(fn, conv, callee)
     d = {v: o for v, (_b, o) in fn.defining().items()}
     given = {v: n for n, v in fn.params}
@@ -292,10 +338,14 @@ def results(fn: Fn, conv: Convention, callee: CalleeOf) -> list[tuple[Slot | Non
         bits = min(min(low.get(a, FULL), fn.width(a)) if isinstance(a, int) else fn.width(a) for a in vals)
         w = next((x for x in (64, 32, 16, 8) if bits >= x), 0)
         if kind == FLOAT:
-            made = _float_width(fn, d, vals, callee)
+            made = _float_width(fn, d, vals, callee, constant)
+            if not made and all(isinstance(a, Const) for a in vals):
+                made = 32                        # nothing but a constant: put there to be returned, at either width
             w = made if made and w >= made else 0
         elif w == 64 and all(_zero_above(fn, d, a, 32) for a in vals):
             w = 32
+        if kind == INT and w > 8 and (any(_low_byte_set(fn, d, a) for a in vals) or all(_byte_computed(d, fn, a) for a in vals)):
+            found.append((Slot(kind, 8), Evidence.INFERRED))       # a byte is given: the function returns one
         if w:
             found.append((Slot(kind, w), Evidence.AMBIGUOUS if all(map(by_chance, vals)) else Evidence.INFERRED))
     sure = [x for x in found if x[1] is Evidence.INFERRED]
@@ -305,6 +355,9 @@ def results(fn: Fn, conv: Convention, callee: CalleeOf) -> list[tuple[Slot | Non
         return sure + [x for x in found if x not in sure]
     # a value moved into the place of a result is more likely one than a value that was computed there
     moved = [x for x in found if x[0] is not None and conv.result(x[0].kind) in copied]
+    handed = [dict(zip(t.attr("results"), t.args))[conv.result_int] for t in rets]  # type: ignore[call-overload]
+    if all(a in given for a in handed):
+        moved.sort(key=lambda x: x[0].kind != INT)       # an argument moved there has no other purpose (`return *this`)
     return [*moved, (None, Evidence.AMBIGUOUS), *(x for x in found if x not in moved)]
 
 

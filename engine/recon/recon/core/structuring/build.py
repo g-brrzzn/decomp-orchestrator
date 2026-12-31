@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from recon.core.analysis import graph
 from recon.core.inference import types as ty
 from recon.core.inference.signature import NotReconstructed
-from recon.core.ir.model import Arg, Block, Const, Fn, Op
+from recon.core.ir.model import FRAME, Arg, Block, Const, Fn, Op
 from recon.core.structuring import ast as A
 
 INT32 = ty.Int(32, True)
@@ -21,6 +21,8 @@ COMPARE = {"eq": "==", "ne": "!=", "ult": "<", "ule": "<=", "slt": "<", "sle": "
 ARITH = {"add": "+", "sub": "-", "mul": "*", "and": "&", "or": "|", "xor": "^", "shl": "<<"}
 DIVIDE = {"udiv": "/", "urem": "%", "sdiv": "/", "srem": "%", "lshr": ">>", "ashr": ">>"}
 FLOAT = {"fadd": "+", "fsub": "-", "fmul": "*", "fdiv": "/"}
+
+MAX_CASE = 1 << 31
 
 Place = tuple[int, float]        # (block, position in it)
 
@@ -43,7 +45,14 @@ class Flow:
 
     def targets(self, n: int) -> list[int]:
         t = self.nodes[n].term
-        return [t[1]] if t[0] == "goto" else [t[2], t[3]] if t[0] == "branch" else []
+        return ways(t)
+
+
+def ways(t: tuple) -> list[int]:
+    """Where a node's end leads: ("switch", what it tests, ((values, target), ...), the default's target or None) too."""
+    if t[0] == "switch":
+        return list(dict.fromkeys([*(n for _v, n in t[2]), *([t[3]] if t[3] is not None else [])]))
+    return [t[1]] if t[0] == "goto" else [t[2], t[3]] if t[0] == "branch" else []
 
 
 def negate(e: A.Expr) -> A.Expr:
@@ -104,23 +113,28 @@ class Builder:
         self.named: set[int] = {v for _n, v in self.fn.params} | {p.id for b in self.order for p in self.fn.blocks[b].phis if p.region is None}
         self.anchors: dict[int, set[Place]] = {}
         self._chosen: set[int] = set()
+        self._times: dict[int, int] = {}         # how often a value written at its uses is written
         for b in reversed(self.order):
             for i, o in reversed(list(enumerate(self.fn.blocks[b].ops))):
                 if not o.defs:
                     continue
                 v = o.defs[0]
                 at: set[Place] = set()
+                times = 0
                 chosen = False           # reached through one arm of a conditional expression
                 for u in self.users.get(v, []):
                     w = self._user(u)
                     if w is None or not w.pure and w.kind != "load" or w.defs and w.defs[0] in self.named:
                         at.add((u[1], u[2]))
+                        times += 1
                     else:
+                        times += self._times.get(w.defs[0], 0)
                         at |= self.anchors.get(w.defs[0], set())
                     if w is not None and (w.kind == "ite" and u[3] > 0 or w.defs and w.defs[0] in self._chosen):
                         chosen = True
                 if not at:
                     continue             # nothing uses it
+                self._times[v] = times
                 if self._stays(v, o, (b, i), at, chosen):
                     self.named.add(v)
                 else:
@@ -129,9 +143,11 @@ class Builder:
                         self._chosen.add(v)
 
     def _stays(self, v: int, o: Op, here: tuple[int, int], at: set[Place], chosen: bool) -> bool:
+        if o.kind == FRAME:
+            return False                 # the address of an object is written wherever it is used
         if o.pure:
             return not (len(self.users[v]) == 1 or o.kind in CASTS or self.fn.width(v) == 1 or self._only_addresses(v))
-        if chosen:
+        if chosen or o.kind == "call" and self._times[v] > 1:
             return True
         if len(at) > 1:
             return not (self.read_again and o.kind == "load" and all(self._unchanged(o, here, p) for p in sorted(at)))
@@ -304,7 +320,9 @@ class Builder:
             return e
         if isinstance(e, A.Num) and isinstance(e.type, ty.Int):
             return A.Num(e.value, t)
-        if isinstance(e.type, (ty.Ptr, ty.Float)):
+        if isinstance(e.type, ty.Float) and e.type.width == w:
+            return A.Bits(e, t)
+        if isinstance(e.type, ty.Float) or isinstance(e.type, ty.Ptr) and w != 64:
             raise NotReconstructed("INTEGER_VIEW_OF_ANOTHER_TYPE")
         return A.Cast(e, t)
 
@@ -313,11 +331,18 @@ class Builder:
             y = self.expr(b)
             return self.expr(a, y.type), y
         x = self.expr(a)
-        return x, self.expr(b, x.type)
+        y = self.expr(b, x.type)
+        if isinstance(x.type, ty.Ptr) != isinstance(y.type, ty.Ptr) or isinstance(x.type, ty.Ptr) and x.type != y.type:
+            return (x, self.converted(y, x.type)) if isinstance(x.type, ty.Ptr) else (self.converted(x, y.type), y)
+        return x, y
 
     def write(self, o: Op, want: ty.CType | None = None) -> A.Expr:
         k = o.kind
         w = self.fn.width(o.defs[0])
+        if k == FRAME:
+            return A.Object(int(o.attr("off")), int(o.attr("size")), self.type_of(o.defs[0]))  # type: ignore[call-overload]
+        if k == "load" and (o.args[0], w) in self.t.apart:
+            return self.at_number(o.args[0], self.type_of(o.defs[0]))
         if k == "load":
             return self.lvalue(o.args[0], w, self.type_of(o.defs[0]))
         if k == "call":
@@ -353,6 +378,8 @@ class Builder:
             p = self.pointer_value(o)
             if p is not None:
                 return p
+        if (s := ty.sign_of(o, w)) and isinstance(self.type_of(o.defs[0]), ty.Float):
+            return A.Unary(s, self.float_of(o.args[0], w), ty.Float(w))
         if k in ARITH:
             return self.arithmetic(o, k, w)
         if k in DIVIDE:
@@ -381,9 +408,7 @@ class Builder:
         if k == "sext":
             return self.extend(o.args[0], w, True)
         if k == "trunc":
-            x = self.expr(o.args[0])
-            if isinstance(x.type, (ty.Ptr, ty.Float)):
-                raise NotReconstructed("INTEGER_VIEW_OF_ANOTHER_TYPE")
+            x = self.int_of(self.expr(o.args[0]))
             if w == 1:
                 return A.Binary("!=", A.Binary("&", x, A.Num(1, x.type), self.promoted(x.type)), A.Num(0, self.promoted(x.type)), ty.BOOL)
             t = self.type_of(o.defs[0])
@@ -396,12 +421,35 @@ class Builder:
         raise NotReconstructed("OPERATION_" + k.upper())
 
     def int_of(self, e: A.Expr) -> A.Expr:
-        if isinstance(e.type, (ty.Ptr, ty.Float)):
-            raise NotReconstructed("INTEGER_VIEW_OF_ANOTHER_TYPE")
+        if isinstance(e.type, ty.Ptr):
+            return A.Cast(e, ty.Int(64, False))
+        if isinstance(e.type, ty.Float):
+            return A.Bits(e, ty.Int(e.type.width, False))
         return e
+
+    def raw(self, a: Arg) -> A.Expr:
+        """An address as the number it is, however it was made."""
+        t = ty.Int(64, False)
+        o = self.op.get(a) if isinstance(a, int) and a not in self.named else None
+        if isinstance(a, Const):
+            return A.Num(a.value, t)
+        if o is not None and o.kind in ("add", "sub", "mul"):
+            return A.Binary(ARITH[o.kind], self.raw(o.args[0]), self.raw(o.args[1]), t)
+        if o is not None and o.kind == "shl" and isinstance(o.args[1], Const):
+            return A.Binary("*", self.raw(o.args[0]), A.Num(1 << o.args[1].value, t), t)
+        return self.as_int(self.expr(a), 64, False)
+
+    def at_number(self, a: Arg, t: ty.CType, more: int = 0) -> A.Expr:
+        """What lies at an address that is no member, element or object of anything known: through a cast of the number."""
+        n = self.raw(a)
+        if more:
+            n = A.Binary("+", n, A.Num(more, n.type), n.type)
+        return A.Index(A.Cast(n, ty.Ptr(t)), None, t)
 
     def float_of(self, a: Arg, w: int) -> A.Expr:
         e = self.expr(a, ty.Float(w))
+        if isinstance(e.type, ty.Int) and e.type.width == w:
+            return A.Bits(e, ty.Float(w))
         if e.type != ty.Float(w):
             raise NotReconstructed("FLOAT_VIEW_OF_ANOTHER_TYPE")
         return e
@@ -453,7 +501,8 @@ class Builder:
         v = self.t.of(a)
         if v.kind != "pointer" or v.to is None:
             raise NotReconstructed("ADDRESS_FORM")
-        return self.expr(a), self.t.target(v.to)
+        e, t = self.expr(a), self.t.ctype(v)
+        return e if isinstance(e.type, ty.Ptr) else A.Cast(self.int_of(e), t), self.t.target(v.to)
 
     def index_of(self, i: int) -> A.Expr:
         o = self.op.get(i)
@@ -463,7 +512,17 @@ class Builder:
         return self.int_of(self.expr(i))
 
     def lvalue(self, a: Arg, w: int, t: ty.CType, more: int = 0) -> A.Expr:
-        x = self.t.address(a)
+        x = self.t.form(a)
+        if x is None:
+            return self.at_number(a, t, more)
+        try:
+            return self._lvalue(x, w, t, more)
+        except NotReconstructed as e:
+            if e.code not in ("ARRAY_FORM", "ADDRESS_FORM"):
+                raise
+            return self.at_number(a, t, more)
+
+    def _lvalue(self, x: ty.Address, w: int, t: ty.CType, more: int) -> A.Expr:
         if x.base is None:
             # A floating constant is the compiler's own (it places a literal in read-only memory and loads it), so it is
             # written as the literal and the compiler places it again. An integer the compiler always writes into the
@@ -506,12 +565,19 @@ class Builder:
         v, r = self.t.of(a), self.t.of(o.defs[0])
         assert v.to is not None
         p = self.t.target(v.to)
-        if not isinstance(b, Const) or r is not v:
-            raise NotReconstructed("ADDRESS_VALUE")
+        if not isinstance(b, Const):
+            t = self.type_of(o.defs[0])
+            x = self.t.form(o.defs[0]) if r is v else None
+            if x is not None and x.index is not None and not x.offset and x.scale == self.t.step(p) and isinstance(x.base, int):
+                e = self.expr(x.base)
+                return A.Binary("+", e, self.index_of(x.index), e.type)
+            n = A.Binary(ARITH[o.kind], self.raw(a), self.raw(b), ty.Int(64, False))
+            return A.Cast(n, t) if t != n.type else n
         n = ty.signed(b.value, 64) * (1 if o.kind == "add" else -1)
         step = self.t.step(p)
-        if not step or n % step:
-            raise NotReconstructed("ADDRESS_VALUE")
+        if r is not v or not step or n % step:
+            t = self.type_of(o.defs[0])
+            return A.Inside(self.expr(a), n, t if isinstance(t, ty.Ptr) else ty.Ptr(ty.VOID))
         e = self.expr(a)
         n //= step
         return A.Binary("+" if n >= 0 else "-", e, A.Num(abs(n), INT32), e.type)
@@ -546,6 +612,10 @@ class Builder:
             return A.Cast(e, t, True)
         if isinstance(e.type, ty.Ptr) and t == ty.Ptr(ty.VOID):
             return A.Cast(e, t, True)
+        if isinstance(e.type, ty.Ptr) and isinstance(t, ty.Ptr) or {type(e.type), type(t)} == {ty.Ptr, ty.Int} and e.type.width == t.width:
+            return A.Cast(e, t)              # the same 64 bits, seen as the other type
+        if {type(e.type), type(t)} == {ty.Float, ty.Int} and e.type.width == t.width:
+            return A.Bits(e, t)
         raise NotReconstructed("CONVERSION")
 
     # -- statements -----------------------------------------------------------------------------
@@ -553,7 +623,10 @@ class Builder:
         out: list[A.Stmt] = []
         for o in blk.ops:
             v = o.defs[0] if o.defs else None
-            if v is not None and v in self.named:
+            if o.kind == "store" and (o.args[0], self.fn.width(o.args[1])) in self.t.apart:
+                e = self.expr(o.args[1])
+                out.append(A.Assign(self.at_number(o.args[0], e.type), e))
+            elif v is not None and v in self.named:
                 out.append(A.Assign(self.local[v], self.converted(self.write(o), self.local[v].type)))
             elif o.kind == "store":
                 w = self.fn.width(o.args[1])
@@ -573,6 +646,8 @@ class Builder:
                 out.append(A.Assign(to, self.converted(self.expr(o.args[1], t), t)))
             elif o.kind == "call" and (v is None or not self.users.get(v)):
                 out.append(A.Do(self.call(o)))
+            elif o.kind == "trap" and o.attr("why") == "breakpoint" and blk.term.kind == "unreachable":
+                pass                         # the node's end says it
             elif not o.pure and o.kind not in ("load", "call"):
                 raise NotReconstructed("EFFECT_" + o.kind.upper())
         return out
@@ -580,6 +655,7 @@ class Builder:
     def flow(self) -> Flow:
         fn = self.fn
         nodes: dict[int, Node] = {}
+        guarded: set[int] = set()
         fresh = len(fn.blocks)
         result = ty.VOID if self.t.sig.result is None else self.t.ctype(self.t.slot(-1, -1, self.t.sig.result))
         for b in self.order:
@@ -588,6 +664,26 @@ class Builder:
             t = blk.term
             if t.kind == "return":
                 n.term = ("return", self.converted(self.expr(t.args[0], result), result) if t.args else None)
+                continue
+            if t.kind == "unreachable":
+                n.term = ("halt",)
+                continue
+            if t.kind == "switch" and t.args and self.fn.width(t.args[0]) <= 64 and all(a < MAX_CASE for a, _b in t.attr("cases")):  # type: ignore[call-overload,union-attr]
+                to: dict[int, int] = {}
+                for s in dict.fromkeys(x for _a, x in t.attr("cases")):  # type: ignore[call-overload,union-attr]
+                    moves = self.moves(b, s)
+                    to[s] = s
+                    if moves:
+                        nodes[fresh] = Node(moves, ("goto", s))
+                        to[s] = fresh
+                        fresh += 1
+                values: dict[int, list[int]] = {}
+                for a, s in t.attr("cases"):  # type: ignore[call-overload,union-attr]
+                    values.setdefault(to[s], []).append(a)
+                x = self.int_of(self.expr(t.args[0]))
+                n.term = ("switch", x, tuple((tuple(v), s) for s, v in values.items()), None)
+                if t.attr("guarded"):
+                    guarded.add(b)
                 continue
             if t.kind not in ("goto", "branch"):
                 raise NotReconstructed("EXIT_" + t.kind.upper())
@@ -604,11 +700,28 @@ class Builder:
                     targets.append(fresh)
                     fresh += 1
             n.term = ("goto", targets[0]) if t.kind == "goto" else ("branch", self.expr(t.args[0]), targets[0], targets[1])
+        self._guards(nodes, guarded)
         params = []
         local = {x.id: x for x in self.local.values()}
         for k, s in enumerate(self.t.sig.params):
             params.append(local.get(k) or A.Local(k, self.t.ctype(self.t.slot(-1, k, s))))
         return Flow(nodes, tuple(params), result, tuple(sorted(self.assumed)))
+
+    @staticmethod
+    def _guards(nodes: dict[int, Node], guarded: set[int]) -> None:
+        """The test that lets exactly a switch's cases through (`dispatch.switches`), with nothing between, is its default."""
+        into: dict[int, list[int]] = {}
+        for k, n in nodes.items():
+            for s in ways(n.term):
+                into.setdefault(s, []).append(k)
+        for k in sorted(nodes):
+            t = nodes[k].term
+            for side in (2, 3) if t[0] == "branch" else ():
+                s = nodes[t[side]]
+                if s.stmts or s.term[0] != "switch" or into[t[side]] != [k] or t[side] not in guarded:
+                    continue
+                nodes[k].term = ("switch", s.term[1], s.term[2], t[5 - side])
+                break
 
     def moves(self, b: int, s: int) -> list[A.Stmt]:
         """The copies of an edge, in an order in which none overwrites what a later one reads."""
@@ -638,4 +751,4 @@ def _swap(e, old, new):
     return new if e == old else A.rebuild(e, lambda x: _swap(x, old, new))
 
 
-__all__ = ["Builder", "Flow", "Node", "negate"]
+__all__ = ["Builder", "Flow", "Node", "negate", "ways"]

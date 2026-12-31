@@ -13,6 +13,7 @@ from typing import Callable
 from recon.core.evaluate import UNDEF, Trapped, UndefinedControl, apply
 from recon.core.inference import types as ty
 from recon.core.inference.signature import Convention, Signature
+from recon.core.inference.sites import outgoing
 from recon.core.ir import interp
 from recon.core.ir.model import Fn
 from recon.core.structuring import ast as A
@@ -50,7 +51,7 @@ class Machine:
         x = ty.signed(v, t.width) if t.signed else v
         return (x, 32, True) if t.width < 32 else (x, t.width, t.signed)
 
-    def convert(self, v: int, a: ty.CType, b: ty.CType) -> int:
+    def convert(self, v: int, a: ty.CType, b: ty.CType, explicit: bool = False) -> int:
         if a == b:
             return v
         if isinstance(a, ty.Float) and isinstance(b, ty.Float):
@@ -69,6 +70,8 @@ class Machine:
                 return v
             if isinstance(b, ty.Bool):
                 return int(v != 0)
+            if explicit and a.width == b.width == 64 and all(isinstance(t, (ty.Ptr, ty.Int)) for t in (a, b)):
+                return v
             raise Rejected("conversion of a pointer")
         if isinstance(b, ty.Bool):
             return int(v != 0)
@@ -105,10 +108,16 @@ class Machine:
             return x.value & (1 << x.type.width) - 1
         if isinstance(x, (A.Field, A.Index, A.Global)):
             return self.read(self.address(x), x.type.width // 8)
+        if isinstance(x, A.Bits):
+            return self.value(x.arg)
+        if isinstance(x, A.Inside):
+            return self.value(x.base) + x.offset & M64
+        if isinstance(x, A.Object):
+            return FRAME + x.offset & M64
         if isinstance(x, A.AddressOf):
             return self.address(x.arg)
         if isinstance(x, A.Cast):
-            return self.convert(self.value(x.arg), x.arg.type, x.type)
+            return self.convert(self.value(x.arg), x.arg.type, x.type, not x.implicit)
         if isinstance(x, A.Call):
             r = self.call(x.target, tuple(self.value(a) for a in x.args))
             return int(r & 255 != 0) if isinstance(x.type, ty.Bool) else r
@@ -122,6 +131,9 @@ class Machine:
         if isinstance(x, A.Unary):
             if x.op == "!":
                 return int(not self.truth(x.arg))
+            if isinstance(x.type, ty.Float):
+                top = 1 << x.type.width - 1
+                return self.value(x.arg) ^ top if x.op == "-" else self.value(x.arg) & top - 1
             v, w, s = self.promote(self.value(x.arg), x.arg.type)
             return self.wrap(-v, w, s) if x.op == "-" else ~v & (1 << w) - 1
         assert isinstance(x, A.Binary)
@@ -215,6 +227,15 @@ class Machine:
             return ("continue",)
         elif isinstance(s, A.Goto):
             return ("goto", s.label)
+        elif isinstance(s, A.Halt):
+            raise Trapped("breakpoint")
+        elif isinstance(s, A.Switch):
+            v = self.value(s.cond)
+            arm = next((a for a in s.arms if v in a.values), None) or next((a for a in s.arms if not a.values), None)
+            out = self.block(arm.body) if arm is not None else None
+            if arm is not None and out is None and arm is not s.arms[-1]:
+                raise Rejected("a case that runs into the next")
+            return None if out is not None and out[0] == "break" else out
         elif isinstance(s, A.If):
             return self.block(s.then if self.truth(s.cond) else s.other)
         elif isinstance(s, A.Loop):
@@ -268,6 +289,8 @@ class World:
         self.memory: dict[int, int] = {}
         self.written: dict[int, int] = {}
         self.trace: list = []
+        #: the function's own objects whose address it uses, (address, bytes): a callee sees what they hold
+        self.objects: tuple[tuple[int, int], ...] = ()
         self.calls = 0
 
     def scalar(self, *key: int) -> int:
@@ -280,8 +303,10 @@ class World:
         return self.scalar(5, k)
 
     def byte(self, a: int) -> int:
-        if a in self.memory:
-            return self.memory[a]
+        return self.memory[a] if a in self.memory else self.untouched(a)
+
+    def untouched(self, a: int) -> int:
+        """What lies at an address nothing has written."""
         b = self.image(a, 1)
         if b is not None:
             return b[0]
@@ -302,11 +327,20 @@ class World:
             if not FRAME - 0x10000 <= x < FRAME + 0x100:
                 self.written[x] = self.memory[x]
 
+    def held(self) -> tuple[tuple[int, int], ...]:
+        """What the function's own objects hold, where it is not what lay there from the start."""
+        if not self.objects:
+            return ()
+        return tuple(sorted((x, v) for x, v in self.memory.items() if any(a <= x < a + n for a, n in self.objects) and v != self.untouched(x)))
+
     def callee(self, target: int, args: tuple[int, ...]) -> int:
         self.calls += 1
         if self.calls > 24:
             raise OutOfSteps
-        self.trace.append((target, args, tuple(sorted(self.written.items()))))
+        self.trace.append((target, args, tuple(sorted(self.written.items())), self.held()))
+        for k, (a, n) in enumerate(self.objects):      # and may write to one it is handed
+            if a in args:
+                self.write(a, min(n, 8), _mix(self.seed, 7, self.calls, k))
         self.written = {}  # each call carries the bytes written since the last
         for k in range(6):
             a = HEAP + (_mix(self.seed, 5, self.calls, k) & (SPAN // 4 - 1)) * 4
@@ -315,8 +349,9 @@ class World:
         return self.scalar(9, self.calls)
 
 
-def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], size) -> tuple:
+def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], size, objects=()) -> tuple:
     w = World(seed, image)
+    w.objects = objects
 
     def call(target: int, args: tuple[int, ...], site: tuple | None = None) -> int:
         r = callees[target if site is None else site].result
@@ -334,12 +369,17 @@ def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int,
         return ("rejected", str(e)), w, m
 
 
-def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int]) -> tuple:
+def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], objects=()) -> tuple:
     w = World(seed, image)
+    w.objects = objects
     entry: dict[str, object] = {}
     for n, v in fn.params:
         entry[n] = _mix(seed, 17, v) & (1 << fn.width(v)) - 1
     for k, p in enumerate(sig.params):
+        if k >= len(conv.slots):         # on the stack, above the return address; what lies above it in its word may be anything
+            x = w.argument(k, k in pointers) & (1 << p.width) - 1
+            w.write(FRAME + outgoing(conv, 8, k), 8, x | _mix(seed, 18, k) << p.width & M64)
+            continue
         n = conv.place(k, p.kind)
         if n in entry:
             # above what the parameter uses there may be anything
@@ -347,15 +387,16 @@ def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees:
             full = dict((a, fn.width(b)) for a, b in fn.params)[n]
             entry[n] = x & (1 << p.width) - 1 | (_mix(seed, 18, k) << p.width & (1 << full) - 1 if p.width < full else 0)
 
-    def values(at: object, have: dict[str, object]) -> tuple[int, Signature]:
+    def values(at: object, have: dict[str, object], sp: int = 0) -> tuple[int, Signature]:
         # a call through a value is named by where it is, as the tree names it; its target is whatever the value was
         site = ("site", world.site)
         s = callees[site] if site in callees else callees[at]  # type: ignore[index]
-        args = tuple(_low(have[conv.place(k, p.kind)], p.width) for k, p in enumerate(s.params))
+        args = tuple(_low(have[conv.place(k, p.kind)], p.width) if k < len(conv.slots) else w.read(outgoing(conv, sp, k), p.width // 8)
+                     for k, p in enumerate(s.params))
         return w.callee(at, args), s  # type: ignore[arg-type]
 
-    def call(target, have, _sp):
-        v, s = values(target, have)
+    def call(target, have, sp):
+        v, s = values(target, have, sp)
         out = {}
         for o in (x for _b, x in fn.ops() if x.kind == "call"):
             for n, d in zip(o.attr("defs") or (), o.defs):
@@ -405,16 +446,19 @@ class Verdict:
     signed_wraps: int = 0
 
 
-def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dict[int, Signature], size, image, seeds: int = 96) -> Verdict:
-    """Whether the tree and the function do the same on `seeds` worlds. `fn`: the normal form before anything source-level was decided."""
+def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dict[int, Signature], size, image, seeds: int = 96,
+            objects: tuple[tuple[int, int], ...] = ()) -> Verdict:
+    """Whether the tree and the function do the same on `seeds` worlds. `fn`: the normal form before anything source-level was decided.
+    `objects`: the function's own objects, (offset in its frame, bytes); what they hold is compared at every call."""
+    objects = tuple((FRAME + off, n) for off, n in objects)
     pointers = frozenset(k for k, p in enumerate(body.params) if isinstance(p.type, ty.Ptr))
     complete = wraps = 0
     for seed in range(seeds):
         try:
-            want, a = _end_ir(fn, seed, image, conv, sig, callees, pointers)
+            want, a = _end_ir(fn, seed, image, conv, sig, callees, pointers, objects)
         except UndefinedControl:
             return Verdict(False, seed, complete, "undefined value reaches a call or the result")
-        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size)
+        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects)
         wraps += m.wrapped
         if got[0] == "rejected":
             return Verdict(False, seed + 1, complete, got[1], wraps)

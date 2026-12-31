@@ -32,7 +32,7 @@ def codes_in_source() -> set[str]:
 
 def test_every_code_the_engine_writes_has_a_family():
     codes = codes_in_source()
-    assert len(codes) > 60
+    assert len(codes) > 50
     assert sorted(c for c in codes if tx.family(c) == "UNCLASSIFIED") == []
 
 

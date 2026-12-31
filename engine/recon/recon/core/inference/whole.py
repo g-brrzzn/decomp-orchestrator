@@ -17,7 +17,7 @@ from recon.core.analysis.dataflow import Abi
 from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference.signature import INT, Convention, NotReconstructed, Signature, Slot
-from recon.core.inference.sites import VARIADIC, call_sites, direct_callees, indirect_signatures
+from recon.core.inference.sites import VARIADIC, call_sites, direct_callees, indirect_signatures, is_variadic, outgoing, stacked
 from recon.core.ir.model import Arg, Const, Fn, Op
 from recon.core.knowledge import MISSING, wait_for
 
@@ -79,6 +79,17 @@ def _open_slot(s: Signature) -> Slot | None:
     return Slot(kind, int(width))
 
 
+def _wider(old: Signature | None, new: Signature) -> Signature:
+    """`new`, with what `old` takes or returns beyond it."""
+    if old is None or old == new:
+        return new
+    params = tuple(max(a, b, key=lambda s: s.width) if a.kind == b.kind else b for a, b in zip(old.params, new.params))
+    longer = max(old.params, new.params, key=len)
+    result = new.result if old.result is None else old.result if new.result is None or new.result.width < old.result.width else new.result
+    s = Signature((*params, *longer[len(params):]), result, new.evidence)
+    return old if (s.params, s.result) == (old.params, old.result) else s
+
+
 def _returning(s: Signature, slot: Slot) -> Signature:
     return Signature(s.params, slot, (*s.evidence, ("result", "CALLER")))
 
@@ -92,9 +103,32 @@ class Reading:
         self.p, self.fn = program, fn
         self._used: set[tuple[int, str]] | None = None
         self.taken: set[int] = set()
+        self._more: dict[int, tuple[Slot, ...]] | None = None
+        self._takes: dict[int, int] = {}         # a callee -> the most arguments a call here sets (`Unset.short`)
+
+    def _passed(self, at: int) -> tuple[Slot, ...]:
+        """The words every call here of the function at `at` writes on the stack where arguments past the registers go,
+        and nothing here reads: it is handed them, whether its own code uses them or not."""
+        if self._more is None:
+            conv, d = self.p.conv, {v: o for v, (_b, o) in self.fn.defining().items()}
+            read = {d[o.args[0]].attr("off") for _b, o in self.fn.ops()  # type: ignore[union-attr]
+                    if o.kind == "load" and isinstance(o.args[0], int) and isinstance(d.get(o.args[0]), Op) and d[o.args[0]].kind == "frame"}
+            self._more = {}
+            for _b, o in self.fn.ops():
+                if o.kind == "call" and isinstance(o.args[0], Const):
+                    slots = stacked(self.fn, conv, o, d)
+                    first = outgoing(conv, int(o.attr("sp")), len(conv.slots)) if isinstance(o.attr("sp"), int) else 0  # type: ignore[call-overload]
+                    n = next((k for k in range(len(slots)) if first + 8 * k in read), len(slots))
+                    old = self._more.get(o.args[0].value)
+                    self._more[o.args[0].value] = tuple(slots[:n]) if old is None else old[: n]
+        return self._more.get(at, ())
 
     def __call__(self, t: Const) -> Signature | None:
         s = self.p.callee(t)
+        if s is not None and len(s.params) == len(self.p.conv.slots) and not is_variadic(s) and self._passed(t.value):
+            s = Signature((*s.params, *self._passed(t.value)), s.result, s.evidence)
+        if s is not None and t.value in self._takes:
+            s = Signature(s.params[:self._takes[t.value]], s.result, s.evidence)
         slot = _open_slot(s) if s is not None else None
         if s is None or slot is None:
             return s
@@ -112,14 +146,22 @@ class Reading:
         if not isinstance(refused, lw.Unset):
             return False
         more = set()
+        short = dict(refused.short)
+        fewer = {}
         for b in self.fn.blocks:
             for o in (*b.ops, b.term):
                 if o.kind in ("call", "tail") and o.at in refused.at and isinstance(o.args[0], Const) and o.args[0].value not in self.taken:
                     s = self.p.callee(o.args[0])
                     if s is not None and _open_slot(s) is not None:
                         more.add(o.args[0].value)
+                if o.kind == "call" and o.at in short and isinstance(o.args[0], Const) and self.p.declaration(o.args[0].value) is None:
+                    at = o.args[0].value
+                    fewer[at] = min(short[o.at], fewer.get(at, short[o.at]))
+        if any(self._takes.get(at, n + 1) <= n for at, n in fewer.items()):
+            fewer = {}
+        self._takes |= fewer
         self.taken |= more
-        return bool(more)
+        return bool(more or fewer)
 
 
 class Program:
@@ -299,6 +341,9 @@ class Program:
 
     def callee(self, target: Arg) -> Signature | None:
         return self.signature(target.value) if isinstance(target, Const) else None
+
+    def declaration(self, at: int) -> "tuple[str, Signature] | None":
+        return self._declared(at)
 
     def imported(self, address: int) -> Signature | None:
         """The signature of the imported function whose slot is at `address`, or None when it is no declared slot."""
@@ -513,14 +558,16 @@ class Program:
 
         What is assumed in early rounds is wrong of many members, and a caller read against it may fail for that alone.
         So a member that fails keeps its last reading while the others still change. Once they are settled, the members
-        that fail are given up (`gone`): they have no signature, and the others are read again without them. So are those
-        that go round without settling. What comes out was therefore read from exactly the signatures that come out."""
+        that fail are given up (`gone`): they have no signature, and the others are read again without them. Readings that go
+        round are from then on only widened (`_wider`), which ends; those that still go round are given up. What comes out
+        was therefore read from the signatures that come out, a parameter its own code has no use for at most added."""
         state: dict[int, Signature | None] = dict.fromkeys(members, self._start)
         seen: set[tuple] = set()
         gone: dict[int, str] = {}
+        widen = False
         saved = self._get("fixpoint", whole)
         if saved is not MISSING:
-            state, history, gone = saved
+            state, history, gone, widen = saved
             seen = set(history)
             self.stats["fixpoint_resumed"] += 1
         try:
@@ -533,6 +580,8 @@ class Program:
                     if new[m] is None and m not in gone:
                         failed[m] = self._why[m]
                         new[m] = state[m]
+                    elif widen and m not in gone:
+                        new[m] = _wider(state[m], new[m])
                 self.stats["fixpoint_rounds"] += 1
                 moved = [m for m in members if new[m] != state[m]]
                 if not moved and not failed:
@@ -541,13 +590,15 @@ class Program:
                 frozen = tuple(new[m] for m in members)
                 if not moved:
                     gone.update(failed)
+                elif frozen in seen and not widen:
+                    widen = True
                 elif frozen in seen:   # it goes round without settling: nothing can be told of those that move
                     gone.update(dict.fromkeys(moved, "CYCLE_UNSETTLED"))
                 seen.add(frozen)
                 for m in gone:
                     new[m] = None
                 if whole is not None:
-                    self._put("fixpoint", whole, (new, sorted(seen, key=repr), dict(gone)))
+                    self._put("fixpoint", whole, (new, sorted(seen, key=repr), dict(gone), widen))
                 for m in members:    # each further round analyses them again
                     try:
                         budget.spend("irNodes", ir_nodes(self.normal(m)))
@@ -630,7 +681,7 @@ class Program:
             return s if slot is None else _returning(s, slot)
 
         if result is None:
-            other = next((r for r, _w in sg.results(fn, self.conv, most) if r is not None), None)
+            other = next((r for r, _w in sg.results(fn, self.conv, most, self.constant) if r is not None), None)
             return ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else ()
         if result == Slot(INT, 32) and sg.zero_extended(fn, self.conv, most):
             return ((OR_WIDER, f"{INT}:64"),)
@@ -641,7 +692,7 @@ class Program:
         resolve, _through, _direct = self._resolver(fn)
         self._inferring += 1
         try:
-            return sg.results(fn, self.conv, resolve)
+            return sg.results(fn, self.conv, resolve, self.constant)
         finally:
             self._inferring -= 1
 
@@ -659,7 +710,7 @@ class Program:
     def _infer_with(self, fn: Fn, resolve: Callable[[Arg], Signature | None], through: bool, k: int) -> Signature:
         self._inferring += 1
         try:
-            results = sg.results(fn, self.conv, resolve)
+            results = sg.results(fn, self.conv, resolve, self.constant)
             if k >= len(results):
                 raise NotReconstructed("RESULT_READING_ABSENT")
             result, why = results[k]

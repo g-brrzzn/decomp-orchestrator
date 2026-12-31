@@ -39,6 +39,7 @@ class PackFacts:
     store: "kn.Store | None" = None
     #: RVA -> the extent of the leaf function there, or None: found where something calls it (`extent`)
     _leaves: dict[int, int | None] = field(default_factory=dict, repr=False)
+    _probes: dict[int, bool] = field(default_factory=dict, repr=False)
     #: slot RVA of the import address table -> what the loader puts there (D-052)
     imports: dict[int, Import] = field(default_factory=dict)
     #: imported function name -> the signature the platform's headers declare
@@ -91,7 +92,7 @@ class PackFacts:
         n = self.extent(rva)
         if n is None:
             raise NotReconstructed("NOT_A_FUNCTION_OF_THE_PACK")
-        return normal_form(self.image, self.validated, rva, n, self.kept)
+        return normal_form(self.image, self.validated, rva, n, self.kept, self.probe)
 
     def kept(self, at: int) -> frozenset[str]:
         """The volatile registers a call of the function at `at` leaves as they were, read off its code and its callees'."""
@@ -99,6 +100,17 @@ class PackFacts:
             from recon.adapters.x64_msvc.writes import Writes
             self._writes = Writes(self.image.read, self.extent, self.image.image_base)
         return self._writes.kept(at - self.image.image_base)
+
+    def probe(self, at: int) -> bool:
+        """Whether the function at `at` is the compiler's stack probe."""
+        from recon.adapters.x64_msvc.writes import PROBE_SIZE, is_stack_probe
+        rva = at - self.image.image_base
+        if rva not in self._probes:
+            n = self.extent(rva)
+            if n is None:
+                return False
+            self._probes[rva] = n <= PROBE_SIZE and is_stack_probe(self.image.read(rva, n))
+        return self._probes[rva]
 
     def _kept_of_callees(self, rva: int, n: int) -> str:
         """A digest of what the functions the code at `rva` calls directly leave as they were, when any leaves anything."""

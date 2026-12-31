@@ -7,7 +7,7 @@ function beyond the class of the instruction form that is missing.
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from recon.adapters.x64_msvc import eh
@@ -103,9 +103,10 @@ def _fixed_slot_jump(insns: list[Lifted], k: int, leaders: set[int]) -> bool:
 
 
 def analyse(code: bytes, rva: int, image_base: int, validated: frozenset[str] | None, unwind_entries: list[UnwindEntry] | None = None,
-            kept: Callable[[int], frozenset[str]] | None = None) -> Analysis | Refusal:
+            kept: Callable[[int], frozenset[str]] | None = None, probe: Callable[[int], bool] | None = None) -> Analysis | Refusal:
     """`unwind_entries`: the `.pdata` entries inside the range, when there are any. `kept(address)`: what a call of the
-    function at that address leaves as it was (`writes.py`); without it every call changes what the convention lets it."""
+    function at that address leaves as it was (`writes.py`); without it every call changes what the convention lets it. `probe(address)`: whether the function there is the stack
+    probe: a call of it does nothing the function could tell."""
     dec = decode_function(code, rva, image_base)
     if dec.error is not None:
         return Refusal("decode", CONFLICT if dec.error == "ambiguous-data-reference" else INVALID, dec.error)
@@ -116,6 +117,9 @@ def analyse(code: bytes, rva: int, image_base: int, validated: frozenset[str] | 
     if bad:
         forms = sorted({(u.form, u.reason) for u in bad})
         return Refusal("lift", UNSUPPORTED, forms[0][0], tuple(forms))
+    if probe is not None:
+        insns = [replace(i, stmts=()) if isinstance(i.terminator, CallTo) and isinstance(i.terminator.target, Const) and probe(i.terminator.target.value) else i
+                 for i in insns]
     data = (dec.data_start, code[dec.data_start - rva :]) if dec.data_start is not None else None
     leaders = _leaders(insns, image_base)
     switches = sw.resolve(insns, image_base, data, leaders)

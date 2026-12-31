@@ -31,7 +31,7 @@ class Num:
 
 @dataclass(frozen=True, slots=True)
 class Unary:
-    op: str                      # - ~ !
+    op: str                      # - ~ ! and "fabs", of a floating value
     arg: "Expr"
     type: CType
 
@@ -85,6 +85,33 @@ class Global:
 
 
 @dataclass(frozen=True, slots=True)
+class Object:
+    """The address of an object of the function's own, `size` bytes at `offset` of its frame. `type`: a pointer to what it
+    holds, or to void when nothing here says."""
+
+    offset: int
+    size: int
+    type: CType
+
+
+@dataclass(frozen=True, slots=True)
+class Inside:
+    """The address `offset` bytes from where a pointer points: a member's, taken as a pointer to what it holds."""
+
+    base: "Expr"
+    offset: int
+    type: CType
+
+
+@dataclass(frozen=True, slots=True)
+class Bits:
+    """The bits of a floating value as an integer, or of an integer as a floating value."""
+
+    arg: "Expr"
+    type: CType
+
+
+@dataclass(frozen=True, slots=True)
 class Call:
     target: int
     args: tuple["Expr", ...]
@@ -109,7 +136,7 @@ class Choose:
     type: CType
 
 
-Expr = Union[Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Call, Choose]
+Expr = Union[Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, Choose]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +166,25 @@ class Loop:
     form: str
     cond: Expr | None
     body: tuple["Stmt", ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Arm:
+    """One body of a switch and the values that lead to it; with none, the default. It never runs into the next."""
+
+    values: tuple[int, ...]
+    body: tuple["Stmt", ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Switch:
+    cond: Expr
+    arms: tuple[Arm, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Halt:
+    """Control never comes here: what stands before it does not return. (The machine code has a breakpoint.)"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +218,7 @@ class Declare:
     value: Expr | None
 
 
-Stmt = Union[Assign, Do, If, Loop, Return, Break, Continue, Goto, Label, Declare]
+Stmt = Union[Assign, Do, If, Loop, Switch, Halt, Return, Break, Continue, Goto, Label, Declare]
 
 
 @dataclass(frozen=True)
@@ -228,9 +274,9 @@ def rebuild(x, f):
     return type(x)(**{fl.name: new.get(fl.name, getattr(x, fl.name)) for fl in fields(x)})
 
 
-EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Call, CallThrough, Choose)
-STMTS = (Assign, Do, If, Loop, Return, Break, Continue, Goto, Label, Declare)
+EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, CallThrough, Choose)
+STMTS = (Assign, Do, If, Loop, Switch, Arm, Halt, Return, Break, Continue, Goto, Label, Declare)
 NODES = EXPRS + STMTS
 
-__all__ = ["AddressOf", "Assign", "Binary", "Body", "Break", "Call", "CallThrough", "Cast", "Choose", "Continue", "Declare", "Do", "EXPRS", "Expr", "Field", "Global", "Goto", "If", "Index",
-           "Label", "Local", "Loop", "NODES", "Num", "Return", "STMTS", "Stmt", "Unary", "data", "parts", "rebuild", "walk"]
+__all__ = ["AddressOf", "Arm", "Assign", "Binary", "Bits", "Body", "Break", "Call", "CallThrough", "Cast", "Choose", "Continue", "Declare", "Do", "EXPRS", "Expr", "Field", "Global", "Goto", "Halt", "If", "Index", "Inside",
+           "Label", "Local", "Loop", "NODES", "Num", "Object", "Return", "STMTS", "Stmt", "Switch", "Unary", "data", "parts", "rebuild", "walk"]

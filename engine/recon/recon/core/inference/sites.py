@@ -45,19 +45,31 @@ def computed_width(fn: Fn, d: dict, v: Arg) -> int:
     o = d.get(v) if isinstance(v, int) else None
     if isinstance(o, Op) and o.kind == "zext":
         return computed_width(fn, d, o.args[0])
+    if isinstance(o, Op) and fn.width(v) > 8 and _byte_given(fn, d, o):
+        return 8
     return v.width if isinstance(v, Const) else fn.width(v)
+
+
+def _byte_given(fn: Fn, d: dict, o: Op) -> bool:
+    """Whether the operation gives a register's low byte and leaves what was above it (`mov dl, 62`)."""
+    w = fn.width(o.defs[0])
+    if o.kind == "or":
+        for x, y in (o.args, o.args[::-1]):
+            if isinstance(d.get(x), Op) and _byte_given(fn, d, d[x]) and (y.value < 256 if isinstance(y, Const) else computed_width(fn, d, y) <= 8):
+                return True
+    return o.kind == "and" and o.args[1] == Const((1 << w) - 256, w)
 
 
 def caller_set(fn: Fn, conv: Convention, d: dict) -> Callable[[Arg, str], bool]:
     """Whether a value in an argument location at a call site is one the caller put there of its own: a constant, or a
-    value it computed. Not an entry value it merely passes on, not an undefined one, and not what an earlier call left: the
+    value it computed, or an entry value it moved here from another location. Not an entry value it merely passes on, not an undefined one, and not what an earlier call left: the
     convention lets a callee leave anything in the volatile locations other than its result, so a caller never means them
     as arguments, though every call's normal form lists every argument location with whatever it holds. An earlier call's
     result is the caller's when the caller moved it; left where the call put it (the floating result is also the first
     floating argument location) it is not told apart from what any call leaves there, and is not counted. A merge is the
     caller's own when one of its values is (the least fixed point, so a loop of merges of nothing set is not), and none of
     its values, directly or through other merges, is what a call left in a location it may change, or nothing set."""
-    params = {v for _n, v in fn.params}
+    params = {v: n for n, v in fn.params}
     results = (conv.result_int, conv.result_float)
     left: set[int] = set()
     placed: dict[int, str] = {}                   # an earlier call's result -> where the call left it
@@ -109,7 +121,12 @@ def caller_set(fn: Fn, conv: Convention, d: dict) -> Callable[[Arg, str], bool]:
             if len(locs) == 1 and all(isinstance(a, int) and (a in placed or a not in own or a == v) for a in args):
                 placed[v] = locs.pop()
                 changed = True
-    return lambda v, at: isinstance(v, Const) or (isinstance(v, int) and v in own and placed.get(v) != at)
+
+    def set_here(v: Arg, at: str) -> bool:
+        if isinstance(v, Const):
+            return True
+        return params[v] != at if v in params else v in own and placed.get(v) != at
+    return set_here
 
 
 def call_sites(fn: Fn, conv: Convention) -> dict[str, list[dict]]:
@@ -196,6 +213,8 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
     own = caller_set(fn, conv, d)
     used = really_used(fn, own)
     given = {v for _n, v in fn.params}
+    #: used by an operation or a branch, not only met by others at a merge
+    direct = {a for b in fn.blocks for o in (*b.ops, *((b.term,) if b.term.kind == "branch" else ())) if o.kind != "call" for a in o.args}
 
     def width(v: Arg) -> int:
         return computed_width(fn, d, v)
@@ -217,17 +236,23 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
                     break
             slots = []
             for i_loc, f_loc in conv.slots[: last + 1]:
+                # the first floating location is also where results are left: with what was given (an object handed on)
+                # still in the first integer one, that is the argument
+                handed = f_loc == conv.result_float and have.get(i_loc) in given
                 if i_loc in have and own(have[i_loc], i_loc):
                     slots.append(_int_slot(width(have[i_loc])))
-                elif f_loc in have and own(have[f_loc], f_loc):
+                elif f_loc in have and own(have[f_loc], f_loc) and not handed:
                     slots.append(_float_slot(width(have[f_loc])))
                 else:
                     slots.append(Slot(INT, 64))      # passed on from the caller's own entry
+            if len(slots) == len(conv.slots) and o.kind == "call":
+                slots += stacked(fn, conv, o, d)
             if o.kind == "tail" and last < 0:
                 continue                             # passes on only what it was given: no reading (above)
             result = None
             back = dict(zip(o.attr("defs") or (), o.defs)) if o.kind == "call" else {}  # type: ignore[call-overload]
-            if conv.result_float in back and back[conv.result_float] in used:
+            whole = back.get(conv.result_int) in direct and back.get(conv.result_float) not in direct
+            if conv.result_float in back and back[conv.result_float] in used and not whole:
                 result = _float_slot(fn.width(back[conv.result_float]))
             elif conv.result_int in back and back[conv.result_int] in used:
                 result = _int_slot(fn.width(back[conv.result_int]))
@@ -245,12 +270,50 @@ def is_variadic(s: Signature | None) -> bool:
     return s is not None and VARIADIC in s.evidence
 
 
+def outgoing(conv: Convention, sp: int, k: int) -> int:
+    """The place in the frame of the argument at position `k`, past the registers, of a call made with the stack pointer at
+    `sp` (before the call): every argument has a word there, the first ones a home the caller only leaves room for."""
+    return sp + 8 * k
+
+
+def stacked(fn: Fn, conv: Convention, o: Op, d: dict) -> list[Slot]:
+    """What a call whose signature its site alone shows passes on the stack: the run of argument words from the first past
+    the registers that its block writes between the call before it and the call. (A write no call is found to read is
+    refused where the frame is read, `locals.settle`: a call is never written short.)"""
+    sp = o.attr("sp")
+    if not isinstance(sp, int):
+        return []
+    written: dict[int, Arg] = {}
+    for b in fn.blocks:
+        if not any(x is o for x in b.ops):
+            continue
+        for x in b.ops:
+            if x is o:
+                break
+            if x.kind == "call":
+                written = {}
+            elif x.kind == "store":
+                at = d.get(x.args[0]) if isinstance(x.args[0], int) else None
+                if isinstance(at, Op) and at.kind == "frame":
+                    written[int(at.attr("off"))] = x.args[1]  # type: ignore[call-overload]
+    out: list[Slot] = []
+    while (v := written.get(outgoing(conv, sp, len(conv.slots) + len(out)))) is not None:
+        w = v.width if isinstance(v, Const) else fn.width(v)
+        x = d.get(v) if isinstance(v, int) else None
+        while isinstance(x, Op) and x.kind == "trunc" and isinstance(x.args[0], int):
+            x = d.get(x.args[0])
+        if w not in (8, 16, 32, 64):
+            break
+        floating = w in (32, 64) and isinstance(x, Op) and x.kind in ("fadd", "fsub", "fmul", "fdiv", "fcvt", "sitof", "fsqrt")
+        out.append(Slot(sg.FLOAT if floating else INT, w))
+    return out
+
+
 def variadic_site(fn: Fn, conv: Convention, o: Op, s: Signature, d: dict, own: Callable[[Arg, str], bool]) -> Signature:
     """What one call of a variadic function passes: its fixed parameters, then each later argument location the caller sets
     with a value of its own, up to the last. The convention passes every variadic argument in its integer location (a
     floating one in both), so an argument is where the integer location is set; it is floating where the floating location
-    is set too and the integer one holds its bits. Arguments on the stack are not read here: a call that has them keeps a
-    store to its outgoing area in the frame, which leaves the function in memory (LOCAL_IN_MEMORY), never silently short."""
+    is set too and the integer one holds its bits. When every register is used, those on the stack follow (`stacked`)."""
     have = dict(zip(o.attr("args") or (), o.args[1:]))  # type: ignore[call-overload]
     n = len(s.params)
     last = max((k for k, (i_loc, _f) in enumerate(conv.slots) if k >= n and i_loc in have and own(have[i_loc], i_loc)), default=n - 1)
@@ -271,7 +334,9 @@ def variadic_site(fn: Fn, conv: Convention, o: Op, s: Signature, d: dict, own: C
             slots.append(Slot(sg.FLOAT, 64))
         else:
             slots.append(_int_slot(computed_width(fn, d, v)))
+    if len(slots) == len(conv.slots):
+        slots += stacked(fn, conv, o, d)
     return Signature(tuple(slots), s.result, (*s.evidence, ("variadic", "SITE")))
 
-__all__ = ["VARIADIC", "call_sites", "caller_set", "computed_width", "direct_callees", "held_target", "indirect_signatures", "is_variadic",
+__all__ = ["VARIADIC", "outgoing", "stacked", "call_sites", "caller_set", "computed_width", "direct_callees", "held_target", "indirect_signatures", "is_variadic",
            "really_used", "variadic_site"]

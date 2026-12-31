@@ -20,6 +20,8 @@ from recon.core.emitter.cpp import Emitter, Unit
 from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference import types as ty
+from recon.core.inference.dispatch import constants, switches
+from recon.core.inference.locals import objects_of
 from recon.core.inference.signature import INT, Convention, Evidence, NotReconstructed, Signature, Slot
 from recon.core.inference.sites import call_sites, caller_set, computed_width, direct_callees, indirect_signatures, is_variadic  # noqa: F401
 from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape, ir_nodes  # noqa: F401
@@ -165,14 +167,19 @@ class Generator:
         self.compared = 0                        # its comparisons of order
 
     def _results(self) -> list[tuple[Slot | None, Evidence]]:
-        return sg.results(self.fn, self.p.conv, lambda a: self.reading(a) if isinstance(a, Const) else None)
+        return sg.results(self.fn, self.p.conv, lambda a: self.reading(a) if isinstance(a, Const) else None, self.p.constant)
+
+    def _bytes(self, at: int, w: int) -> int | None:
+        """What the image has at an address: a jump table lies among code."""
+        b = self.p.image(at, w // 8)
+        return None if b is None or len(b) != w // 8 else int.from_bytes(b, "little")
 
     def undone(self) -> Fn:
         """The normal form with the proved arithmetic readings the canonical form takes."""
         if self._undone is None:
             fn = self.fn
             for _ in range(MAX_UNDO):
-                h = next((h for h in idioms.hypotheses(fn) if h.kind in UNDO and h.expr is not None), None)
+                h = next((h for h in idioms.propose(fn) if h.kind in UNDO and h.expr is not None and idioms.verify(fn, h)), None)
                 if h is None:
                     break
                 fn = idioms.accept(fn, h)
@@ -195,6 +202,7 @@ class Generator:
         if key not in self._lowered:
             other = self.read_as(c)
             while True:
+                budget.spend("irNodes", ir_nodes(self.fn))      # each reading goes through the whole function again
                 try:
                     self._lowered[key] = self._lower(c, other)
                     break
@@ -209,7 +217,7 @@ class Generator:
         result, why = self.results[c.result]
         # a function that calls itself is called as it is written here
         own = Const(self.at, 8 * self.p.abi.word)
-        src = self.undone() if c.undo else self.fn
+        src = constants(switches(self.undone() if c.undo else self.fn, self._bytes), self.p.constant)
 
         # a call through a value: what its site shows (`indirect_signatures`), on the form being lowered
         through = indirect_signatures(src, self.p.conv)
@@ -257,9 +265,11 @@ class Generator:
         seen.add(body.digest())
         rva = self.at - self.p.base
         unit = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
-                       imported=lambda at: self.p.imported(at) is not None).unit(body, rva)
-        verdict = ev.compare(body, self.fn, self.p.conv, sig, self._called(callees, self.read_as(c)), size_of(t), self.p.image)
-        return Candidate(c, unit, body, body.digest(), verdict, sig, body.assumptions, self.fn.assumptions, f.history, t)
+                       imported=lambda at: self.p.imported(at) is not None,
+                       inside=lambda at: self.p.image(at, 1) is not None).unit(body, rva)
+        verdict = ev.compare(body, self.fn, self.p.conv, sig, self._called(callees, self.read_as(c)), size_of(t), self.p.image,
+                             objects=objects_of(f))
+        return Candidate(c, unit, body, body.digest(), verdict, sig, body.assumptions, tuple(sorted({*self.fn.assumptions, *f.assumptions})), f.history, t)
 
     def _called(self, callees: dict[int, Signature], other: dict[int, Signature] | None = None) -> dict[int, Signature]:
         """Signatures for every call of the normal form, which may have calls the source-level form dropped."""

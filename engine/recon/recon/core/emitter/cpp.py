@@ -20,7 +20,9 @@ INTS = {(8, True): "signed char", (8, False): "unsigned char", (16, True): "shor
         (32, True): "int", (32, False): "unsigned int", (64, True): "long long", (64, False): "unsigned long long"}
 LEVEL = {"*": 13, "/": 13, "%": 13, "+": 12, "-": 12, "<<": 11, ">>": 11, "<": 10, "<=": 10, ">": 10, ">=": 10, "==": 9, "!=": 9, "&": 8, "^": 7, "|": 6, "&&": 5, "||": 4}
 UNARY, POSTFIX, PRIMARY, CHOOSE, ASSIGN = 14, 15, 16, 3, 2
-MAX_LAYOUT = 1 << 16
+MAX_LAYOUT = 1 << 24
+#: the largest float: a literal above it, though it would round to it, is refused by the compiler (C2177)
+FLOAT_MAX = (2 - 2 ** -23) * 2.0 ** 127
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,7 @@ def float_text(bits: int, w: int) -> str:
     for digits in range(1, 10):
         s = f"{v:.{digits}g}"
         try:
-            if struct.unpack("<f", struct.pack("<f", float(s)))[0] == v:
+            if abs(float(s)) <= FLOAT_MAX and struct.unpack("<f", struct.pack("<f", float(s)))[0] == v:
                 break
         except OverflowError:       # rounded up beyond the largest
             pass
@@ -66,13 +68,21 @@ def float_text(bits: int, w: int) -> str:
     return s + "f"
 
 
+def _view(a: str, b: str) -> str:
+    """The name of the function that gives the bits of an `a` as a `b`."""
+    return f"{b.replace(' ', '_')}_from_{a.replace(' ', '_')}"
+
+
 class Emitter:
+    inside: "Callable[[int], bool]" = staticmethod(lambda at: False)
+
     def __init__(self, types: ty.Types, image_base: int, rva: int, name: str | None = None, prefix: str = "",
                  names: "Callable[[int], str | None]" = lambda at: None, thread_local: "Callable[[int], bool]" = lambda at: False,
-                 imported: "Callable[[int], bool]" = lambda at: False) -> None:
+                 imported: "Callable[[int], bool]" = lambda at: False, inside: "Callable[[int], bool]" = lambda at: False) -> None:
         """`names(address)`: the name a declaration gives a callee, or None for the name made from its address;
         `thread_local(address)`: whether the object there is a thread-local variable (D-074), declared so;
-        `imported(address)`: whether a callee is an import called through its slot, declared `dllimport` with C linkage."""
+        `imported(address)`: whether a callee is an import called through its slot, declared `dllimport` with C linkage;
+        `inside(address)`: whether it is a place of the image, whose address is written as an object's, not as a number."""
         self.t = types
         self.base = image_base
         self.name = name or f"Function{rva:X}"
@@ -80,10 +90,17 @@ class Emitter:
         self.names = names
         self.thread_local = thread_local
         self.imported = imported
+        self.inside = inside
         self.callees: dict[int, str] = {}
         self.globals: dict[int, tuple[str, ty.CType | None]] = {}      # None: an object only its address is taken of
         self.locals: dict[int, str] = {}
         self.used: set[int] = set()
+        self.noreturn: set[int] = set()
+        self.breaks = False
+        self.fabs = False
+        self.views: set[tuple[str, str]] = set()                        # (from, to) of the values read as another type's bits
+        self.indexed: set[A.Object] = set()
+        self.objects: dict[A.Object, tuple[str, int]] = {}             # an object of its own -> its name and how many elements
 
     # -- names ----------------------------------------------------------------------------------
     def type_name(self, t: ty.CType) -> str:
@@ -123,6 +140,45 @@ class Emitter:
     def member(self, off: int) -> str:
         return f"member{off:X}"
 
+    def object(self, x: A.Object) -> tuple[str, int]:
+        """The object's name, and how many of what it holds it is (one is a plain variable, more an array)."""
+        if x not in self.objects:
+            to = x.type.to if isinstance(x.type, ty.Ptr) else ty.VOID
+            # what is left of the frame after it may be padding: one word at most holds one value, else as many as fit
+            one = isinstance(to, ty.Void) or x.size <= 8 and not isinstance(to, ty.Named) and x not in self.indexed
+            n = (x.size if isinstance(to, ty.Void) else 1) if one else max(1, x.size // self.bytes_of(to))
+            self.objects[x] = (f"local{len(self.objects) + 1}", n)
+        return self.objects[x]
+
+    def bytes_of(self, t: ty.CType) -> int:
+        if not isinstance(t, ty.Named):
+            return max(1, t.width // 8)
+        lay = self.t.layout(t.number)
+        if lay.size is not None:
+            return lay.size
+        if not lay.members:
+            raise NotReconstructed("LAYOUT_SIZE")
+        align = max(m.type.width // 8 for m in lay.members)
+        return -(-max(m.offset + m.type.width // 8 for m in lay.members) // align) * align
+
+    def has_member(self, c: ty.Named, off: int, t: ty.CType) -> bool:
+        return any(m.offset == off and m.type == t for m in self.t.layout(c.number).members)
+
+    def bytes_at(self, base: str, off: int, t: ty.CType) -> str:
+        """An access the inferred layout has no member for: through the bytes at its offset (D-063)."""
+        return f"*reinterpret_cast<{self.type_name(t)}*>(reinterpret_cast<unsigned char*>({base}) {'-' if off < 0 else '+'} 0x{abs(off):X})"
+
+    def own_objects(self) -> list[str]:
+        """The declarations of the function's own objects, by place in its frame."""
+        out = []
+        for x, (name, n) in sorted(self.objects.items(), key=lambda kv: kv[0].offset):
+            to = x.type.to if isinstance(x.type, ty.Ptr) else ty.VOID
+            if isinstance(to, ty.Void):
+                out.append(f"    alignas(8) unsigned char {name}[0x{n:X}];")
+            else:
+                out.append(f"    {self.type_name(to)} {name}{f'[{n}]' if n > 1 else ''};")
+        return out
+
     # -- expressions ----------------------------------------------------------------------------
     def e(self, x: A.Expr, level: int = 0) -> str:
         s, mine = self._e(x)
@@ -133,6 +189,10 @@ class Emitter:
             return self.local(x), PRIMARY
         if isinstance(x, A.Num):
             return self.num(x)
+        if isinstance(x, A.Unary) and x.op == "fabs":
+            self.fabs = True             # the compiler's own, of a double
+            s = f"fabs({self.e(x.arg)})"
+            return (s if x.type.width == 64 else f"static_cast<float>({s})"), POSTFIX
         if isinstance(x, A.Unary):
             return x.op + self.e(x.arg, UNARY + (isinstance(x.arg, A.Unary) and x.arg.op == x.op)), UNARY
         if isinstance(x, A.Binary):
@@ -155,24 +215,44 @@ class Emitter:
         if isinstance(x, A.Cast):
             if x.implicit:
                 return self._e(x.arg)
-            return f"static_cast<{self.type_name(x.type)}>({self.e(x.arg)})", POSTFIX
+            how = "reinterpret_cast" if isinstance(x.type, ty.Ptr) or isinstance(x.arg.type, ty.Ptr) else "static_cast"
+            return f"{how}<{self.type_name(x.type)}>({self.e(x.arg)})", POSTFIX
+        if isinstance(x, A.Bits):
+            self.views.add((type_name(x.arg.type), type_name(x.type)))
+            return f"{_view(type_name(x.arg.type), type_name(x.type))}({self.e(x.arg)})", POSTFIX
+        if isinstance(x, A.Inside):
+            b = x.base.type
+            if isinstance(b, ty.Ptr) and isinstance(b.to, ty.Named) and isinstance(x.type, ty.Ptr) and self.has_member(b.to, x.offset, x.type.to):
+                return f"&{self._e(A.Field(x.base, x.offset, x.type.to))[0]}", UNARY
+            return (f"reinterpret_cast<{self.type_name(x.type)}>(reinterpret_cast<unsigned char*>({self.e(x.base)}) "
+                    f"{'-' if x.offset < 0 else '+'} 0x{abs(x.offset):X})"), POSTFIX
+        if isinstance(x, A.Object):
+            name, n = self.object(x)
+            return (name, PRIMARY) if n > 1 or isinstance(x.type, ty.Ptr) and isinstance(x.type.to, ty.Void) else (f"&{name}", UNARY)
         if isinstance(x, A.Field):
             b = x.base.type
-            if isinstance(b, ty.Ptr) and isinstance(b.to, ty.Named) and not any(
-                    m.offset == x.offset and m.type == x.type for m in self.t.layout(b.to.number).members):
-                # an access the inferred layout has no member for: through the bytes at its offset (D-063)
-                return (f"*reinterpret_cast<{self.type_name(x.type)}*>(reinterpret_cast<unsigned char*>({self.e(x.base)}) + "
-                        f"0x{x.offset:X})"), UNARY
+            if isinstance(b, ty.Ptr) and isinstance(b.to, ty.Named) and not self.has_member(b.to, x.offset, x.type):
+                return self.bytes_at(self.e(x.base), x.offset, x.type), UNARY
+            if isinstance(x.base, A.Object) and self.object(x.base)[1] == 1:
+                return f"{self.object(x.base)[0]}.{self.member(x.offset)}", POSTFIX
             return f"{self.e(x.base, POSTFIX)}->{self.member(x.offset)}", POSTFIX
         if isinstance(x, A.Index):
+            if x.index is None and isinstance(x.base, A.Object):
+                name, n = self.object(x.base)
+                return (name if n == 1 else f"{name}[0]"), POSTFIX
             if x.index is None:
                 return f"*{self.e(x.base, UNARY)}", UNARY
             s = f"{self.e(x.base, POSTFIX)}[{self.e(x.index)}]"
+            to = x.base.type.to if isinstance(x.base.type, ty.Ptr) else ty.VOID
+            if x.member is not None and isinstance(to, ty.Named) and not self.has_member(to, x.member, x.type):
+                return self.bytes_at(f"&{s}", x.member, x.type), UNARY
             return (s if x.member is None else f"{s}.{self.member(x.member)}"), POSTFIX
         if isinstance(x, A.AddressOf):
             return f"&{self.e(x.arg, UNARY)}", UNARY
         if isinstance(x, A.Global):
             name = f"g_data{x.address - self.base:X}"
+            if x.address in self.globals and self.globals[x.address][1] is None:
+                return f"*reinterpret_cast<{self.type_name(x.type)}*>({name})", UNARY
             if x.address in self.globals and self.globals[x.address][1] != x.type:
                 raise NotReconstructed("LAYOUT_CONFLICT")
             self.globals[x.address] = (name, x.type)
@@ -199,9 +279,12 @@ class Emitter:
         if isinstance(t, ty.Float):
             s = float_text(x.value, t.width)
             return s, UNARY if s[0] == "-" else PRIMARY
+        if isinstance(t, (ty.Ptr, ty.Int)) and t.width == 64 and x.value and self.inside(x.value):
+            name, known = self.globals.setdefault(x.value, (f"g_data{x.value - self.base:X}", None))
+            return f"reinterpret_cast<{self.type_name(t)}>({'' if known is None else '&'}{name})", POSTFIX
         if isinstance(t, ty.Ptr):
             if x.value:
-                raise NotReconstructed("ADDRESS_CONSTANT")
+                return f"reinterpret_cast<{self.type_name(t)}>(0x{x.value:X})", POSTFIX
             return "nullptr", PRIMARY
         if not isinstance(t, ty.Int):
             raise NotReconstructed("CONSTANT_TYPE")
@@ -235,6 +318,20 @@ class Emitter:
                 out.append(f"{pad}goto label{s.label};")
             elif isinstance(s, A.Label):
                 out.append(f"{pad}label{s.label}:;")
+            elif isinstance(s, A.Halt):
+                before = out[-1].strip() if out else ""
+                if not (body.index(s) and self._last_call(body[body.index(s) - 1]) in self.noreturn and before.endswith(";")):
+                    self.breaks = True
+                    out += [pad + "__debugbreak();", pad + "__assume(0);"]
+            elif isinstance(s, A.Switch):
+                out.append(f"{pad}switch ({self.e(s.cond)}) {{")
+                t = s.cond.type
+                for a in s.arms:
+                    out += [f"{pad}case {self.num(A.Num(v, t if isinstance(t, ty.Int) else ty.Int(32, True)))[0]}:" for v in a.values] or [pad + "default:"]
+                    out[-1] += " {"
+                    self.stmts(a.body, depth + 1, out)
+                    out.append(pad + "}")
+                out.append(pad + "}")
             elif isinstance(s, A.If):
                 out.append(f"{pad}if ({self.e(s.cond)}) {{")
                 self.stmts(s.then, depth + 1, out)
@@ -256,6 +353,36 @@ class Emitter:
                     out.append(pad + "for (;;) {")
                 self.stmts(s.body, depth + 1, out)
                 out.append(f"{pad}}} while ({self.e(s.cond)});" if s.form == "do" else pad + "}")  # type: ignore[arg-type]
+
+    @staticmethod
+    def _last_call(s: A.Stmt) -> int | None:
+        """The callee of a statement that is a call and nothing after it."""
+        x = s.value if isinstance(s, A.Do) else None
+        return x.target if isinstance(x, A.Call) else None
+
+    def _never_return(self, body: tuple[A.Stmt, ...]) -> set[int]:
+        """The callees every call of which is followed by nothing the code goes on with: they are declared so."""
+        calls: dict[int, int] = {}
+        halted: dict[int, int] = {}
+
+        def lists(x) -> None:
+            for f in ("then", "other", "body"):
+                if isinstance(b := getattr(x, f, None), tuple):
+                    one(b)
+            for a in getattr(x, "arms", ()):
+                one(a.body)
+
+        def one(b: tuple[A.Stmt, ...]) -> None:
+            for k, s in enumerate(b):
+                if isinstance(s, A.Halt) and k and (c := self._last_call(b[k - 1])) is not None:
+                    halted[c] = halted.get(c, 0) + 1
+                lists(s)
+        one(body)
+        for s in body:
+            for x in A.walk(s):
+                if isinstance(x, A.Call):
+                    calls[x.target] = calls.get(x.target, 0) + 1
+        return {c for c, n in halted.items() if calls[c] == n and c != self.own}
 
     def assign(self, s: A.Assign) -> str:
         to = self.e(s.to)
@@ -306,8 +433,11 @@ class Emitter:
     def unit(self, body: A.Body, rva: int) -> Unit:
         self.own = self.base + rva
         self.name_locals(body)
+        self.noreturn = self._never_return(body.stmts)
+        self.indexed = {x.base for s in body.stmts for x in A.walk(s) if isinstance(x, A.Index) and x.index is not None and isinstance(x.base, A.Object)}
         lines: list[str] = []
         self.stmts(body.stmts[:-1] if body.stmts and body.stmts[-1] == A.Return(None) else body.stmts, 1, lines)
+        lines = self.own_objects() + lines
         head = f"{type_name(body.result)} {self.name}({', '.join(f'{type_name(p.type)} {self.local(p)}' for p in body.params)})"
         roots: list[ty.CType] = [body.result, *(p.type for p in body.params)]
         decls: list[str] = []
@@ -320,14 +450,25 @@ class Emitter:
             roots += [r, *ps]
             link = 'extern "C" __declspec(dllimport) ' if self.imported(at) else ""
             more = [", ..." if ps else "..."] if is_variadic(s) else []
+            if at in self.noreturn:
+                link = 'extern "C" __declspec(dllimport noreturn) ' if self.imported(at) else "__declspec(noreturn) "
             decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))}{''.join(more)});")
+        if self.fabs:
+            decls.append('extern "C" double fabs(double);')
+        if self.breaks:
+            decls.append('extern "C" void __debugbreak();')
         for at, (name, t) in sorted(self.globals.items()):
+            if t is None:
+                decls.append(f"extern unsigned char {name}[];")
+                continue
             roots.append(t)
             decls.append(f"extern {'thread_local ' if self.thread_local(at) else ''}{type_name(t)} {name};")
         for s in body.stmts:
             for x in A.walk(s):
                 if isinstance(x, A.EXPRS):
                     roots.append(x.type)
+        for a, b in sorted(self.views):
+            decls.append(f"static inline {b} {_view(a, b)}({a} value) {{ union {{ {a} from; {b} to; }} bits; bits.from = value; return bits.to; }}")
         text = self.layouts(roots)
         if text:
             text.append("")
