@@ -280,12 +280,29 @@ def _mix(*xs: int) -> int:
     return h
 
 
+#: what lies at each address looked at so far, by seed, in the worlds of one image: many runs read the same few places
+_LYING: dict[int, dict[int, int]] = {}
+_LYING_OF: list = [None]
+MOST_LYING = 1 << 18
+
+
+def _lying(image, seed: int) -> dict[int, int]:
+    if _LYING_OF[0] != image:
+        _LYING.clear()
+        _LYING_OF[0] = image
+    known = _LYING.setdefault(seed, {})
+    if len(known) > MOST_LYING:
+        known.clear()
+    return known
+
+
 class World:
     """Memory, arguments and callees made from a seed: the same for both executions."""
 
     def __init__(self, seed: int, image: Callable[[int, int], bytes | None]) -> None:
         self.seed = seed
         self.image = image
+        self.lying = _lying(image, seed)
         self.memory: dict[int, int] = {}
         self.written: dict[int, int] = {}
         self.trace: list = []
@@ -307,6 +324,12 @@ class World:
 
     def untouched(self, a: int) -> int:
         """What lies at an address nothing has written."""
+        v = self.lying.get(a)
+        if v is None:
+            v = self.lying[a] = self._lies(a)
+        return v
+
+    def _lies(self, a: int) -> int:
         b = self.image(a, 1)
         if b is not None:
             return b[0]
@@ -381,6 +404,31 @@ def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int,
         return ("out",), w, m
     except Rejected as e:
         return ("rejected", str(e)), w, m
+
+
+@dataclass
+class _Known:
+    """How the machine code ends in each world, for one reading of the function and what it calls: every form of the source
+    is compared with the same runs."""
+    question: tuple
+    ends: list = field(default_factory=list)     # by seed: (how it ended, its world), or the UndefinedControl it ran into
+
+
+#: the last readings asked for (a search goes back and forth between a few), newest last
+_KNOWN: list[_Known] = []
+KEPT = 6
+
+
+def _known(*question) -> _Known:
+    for k in _KNOWN:
+        if k.question[0] is question[0] and k.question[1] is question[1] and k.question[2:] == question[2:]:
+            _KNOWN.remove(k)
+            break
+    else:
+        k = _Known(question)
+    _KNOWN.append(k)
+    del _KNOWN[:-KEPT]
+    return k
 
 
 def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], objects=(),
@@ -470,11 +518,17 @@ def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dic
     pointers = frozenset(k for k, p in enumerate(body.params) if isinstance(p.type, ty.Ptr))
     bits = truths(body)
     complete = wraps = 0
+    # `image` may be a bound method, made anew at each mention: equal, not the same
+    known = _known(fn, conv, sig, dict(callees), pointers, objects, bits, image)
     for seed in range(seeds):
-        try:
-            want, a = _end_ir(fn, seed, image, conv, sig, callees, pointers, objects, bits)
-        except UndefinedControl:
+        if seed == len(known.ends):
+            try:
+                known.ends.append(_end_ir(fn, seed, image, conv, sig, callees, pointers, objects, bits))
+            except UndefinedControl:
+                known.ends.append(None)
+        if known.ends[seed] is None:
             return Verdict(False, seed, complete, "undefined value reaches a call or the result")
+        want, a = known.ends[seed]
         got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects, bits)
         wraps += m.wrapped
         if got[0] == "rejected":
