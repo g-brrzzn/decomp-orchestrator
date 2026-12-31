@@ -469,7 +469,7 @@ def test_a_tail_jump_through_a_value_with_arguments_of_its_own_gives_the_functio
     f = Asm(0x2000)(I.create_reg_mem(C.MOV_R64_RM64, R.RAX, mem(R.RCX, 8)))(I.create_reg_mem(C.MOV_R64_RM64, R.RCX, mem(R.RCX, 16)))
     f(I.create_reg_i32(C.MOV_R32_IMM32, R.R8D, 1))(I.create_reg(C.JMP_RM64, R.RAX))
     p = program(f)
-    assert cd.indirect_signatures(p.normal(BASE + 0x2000), SOURCE) == {}         # what writes the code reads no tail
+    assert cd.indirect_signatures(p.normal(BASE + 0x2000), SOURCE) == {}         # only where tails are asked for
     (site,) = cd.indirect_signatures(p.normal(BASE + 0x2000), SOURCE, tails=True).values()
     assert len(site.params) == 3 and site.result is None
     s = p.signature(BASE + 0x2000)

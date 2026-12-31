@@ -220,7 +220,9 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                     defs = (r,)
                     if result is not None:
                         value = [r]
-                more = (("site", ("site", t.at)), ("variadic", s)) if variadic else ()
+                more = () if isinstance(t.args[0], Const) and not variadic else (("site", ("site", t.at)),)
+                if variadic:
+                    more += (("variadic", s),)
                 ops.append(Op("call", defs, (t.args[0], *args), (("tail", True), *more), t.mem, t.at))
                 if value:
                     value = [e.low(value[0], result.width, ops, t.at)]  # type: ignore[union-attr]

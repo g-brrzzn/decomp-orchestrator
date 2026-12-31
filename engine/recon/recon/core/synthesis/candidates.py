@@ -167,6 +167,11 @@ class Generator:
         self.compared = 0                        # its comparisons of order
 
     def _results(self) -> list[tuple[Slot | None, Evidence]]:
+        exits = [b.term for b in self.fn.blocks if b.term.kind in ("return", "tail")]
+        if exits and all(t.kind == "tail" and not isinstance(t.args[0], Const) for t in exits):
+            # what the function returns is what the code it jumps to returns, which nothing here shows; handing on the
+            # whole location (`return p->f(x);`) leaves nothing out, whatever that is
+            return [(Slot(INT, 64), Evidence.AMBIGUOUS), (None, Evidence.AMBIGUOUS)]
         return sg.results(self.fn, self.p.conv, lambda a: self.reading(a) if isinstance(a, Const) else None, self.p.constant)
 
     def _bytes(self, at: int, w: int) -> int | None:
@@ -220,7 +225,11 @@ class Generator:
         src = constants(switches(self.undone() if c.undo else self.fn, self._bytes), self.p.constant)
 
         # a call through a value: what its site shows (`indirect_signatures`), on the form being lowered
-        through = indirect_signatures(src, self.p.conv)
+        through = indirect_signatures(src, self.p.conv, tails=True)
+        called = {o.args[0] for _b, o in src.ops() if o.kind == "call"}
+        for b in src.blocks:                 # a jump's result is the function's own
+            if b.term.kind == "tail" and b.term.args[0] in through and b.term.args[0] not in called:
+                through[b.term.args[0]] = replace(through[b.term.args[0]], result=result)  # type: ignore[index]
 
         def callee(a: Arg) -> Signature | None:
             if not isinstance(a, Const):
@@ -242,7 +251,8 @@ class Generator:
                 callees[o.args[0].value] = s
                 if o.attr("variadic"):
                     callees[o.attr("site")] = o.attr("variadic")      # what this call of a variadic function passes
-        sites = {o.at: through[o.args[0]] for _b, o in (src.ops()) if o.kind == "call" and isinstance(o.args[0], int) and o.args[0] in through}
+        sites = {o.at: through[o.args[0]] for b in src.blocks for o in (*b.ops, b.term)
+                 if o.kind in ("call", "tail") and isinstance(o.args[0], int) and o.args[0] in through}
         for _b, o in f.ops():
             if o.kind == "call" and not isinstance(o.args[0], Const):
                 callees[o.attr("site")] = sites[o.attr("site")[1]]

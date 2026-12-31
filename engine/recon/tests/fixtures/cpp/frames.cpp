@@ -147,3 +147,18 @@ extern "C" __declspec(noinline) Spot Between(const Spot& a, const Spot& b)
     s.y = a.y - b.y;
     return s;
 }
+
+struct Visitor {
+    virtual bool visit(const void* n);
+    virtual bool leave(int code);
+};
+
+extern "C" __declspec(noinline) bool Visited(const void* n, Visitor* v)
+{
+    return v->visit(n);
+}
+
+extern "C" __declspec(noinline) bool Last(Visitor* v)
+{
+    return v->leave(7);
+}

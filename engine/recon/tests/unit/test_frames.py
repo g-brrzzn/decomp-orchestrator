@@ -69,6 +69,16 @@ def test_what_is_returned_is_not_left_out_for_a_nearer_form(name, target, done):
     assert not any(line.startswith("void Function") and not line.endswith(";") for line in text.splitlines()), text
 
 
+@pytest.mark.parametrize("name, call", [("Visited", "(arg2, arg1)"), ("Last", "(arg1, 7)")])
+def test_a_last_call_through_a_table_is_written_and_its_result_handed_on(name, call, target, done):
+    """`return v->visit(n);` is a jump. What the callee returns does not show; no argument is what only helped two change places."""
+    rows, out = done
+    row = rows[hex(target.s.names[name][0])]
+    assert row["state"] == "BYTE_MATCHED", (row["state"], row["reason"], row.get("refused"))
+    text = (out / "out" / row["source"]).read_text()
+    assert text.rstrip().endswith("}") and f"{call};" in text and "return reinterpret_cast<" in text, text
+
+
 def test_a_small_field_returned_as_an_int_is_an_int(target, done):
     """A caller that uses the whole of it keeps its own signature: read as a byte, the rest would be a value nobody set."""
     rows, out = done

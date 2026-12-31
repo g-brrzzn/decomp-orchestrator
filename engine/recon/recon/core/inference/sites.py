@@ -196,6 +196,15 @@ def really_used(fn: Fn, own: Callable[[Arg, str], bool]) -> set[int]:
     return out
 
 
+def _exchanges(conv: Convention, have: dict[str, Arg], came: dict[Arg, str], last: int) -> bool:
+    """Whether the last argument location only holds what two others needed to exchange their entry values
+    (one waits in the third while the other moves): `b->f(a)` in a function of (a, b)."""
+    before = [i_loc for i_loc, _f in conv.slots[:last]]
+    v = have.get(conv.slots[last][0])
+    home = came.get(v)  # type: ignore[arg-type]
+    return home in before and any(have.get(n) == v and came.get(have.get(home)) == n for n in before if n != home)  # type: ignore[arg-type]
+
+
 def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[int, Signature]:
     """For each value a call jumps through (a virtual call, a function pointer), what the call site shows of its signature:
     arguments up to the last location the caller sets with a value of its own (one it merely passes on below that counts
@@ -208,11 +217,12 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
 
     With `tails`, a tail jump through a value that passes arguments the function set of its own (a callback it hands its
     last work to, `return g->warnf(g->ud, msg, 1)`) does have a reading: those arguments, and no result of its own, the
-    function's being the callee's. Only for the signature of the function that makes it: the jump itself is not written."""
+    function's being the callee's (what writes the jump gives it the result the function is written with)."""
     d = {v: o for v, (_b, o) in fn.defining().items()}
     own = caller_set(fn, conv, d)
     used = really_used(fn, own)
     given = {v for _n, v in fn.params}
+    came = {v: n for n, v in fn.params}
     #: used by an operation or a branch, not only met by others at a merge
     direct = {a for b in fn.blocks for o in (*b.ops, *((b.term,) if b.term.kind == "branch" else ())) if o.kind != "call" for a in o.args}
 
@@ -234,6 +244,8 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
                 if not any(n in have and (own(have[n], n) or have[n] in given) for n in (i_loc, f_loc)):
                     last = k - 1
                     break
+            while last >= 0 and _exchanges(conv, have, came, last):
+                last -= 1
             slots = []
             for i_loc, f_loc in conv.slots[: last + 1]:
                 # the first floating location is also where results are left: with what was given (an object handed on)
