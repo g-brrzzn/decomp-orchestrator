@@ -8,6 +8,7 @@ normal forms again.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Callable
 
 from recon.core.inference import signature as sg
@@ -269,6 +270,7 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
 
     out: dict[int, Signature] = {}
     most: dict[int, int] = {}                # how many arguments the call may take
+    silent: list[int] = []                   # tail jumps that show nothing themselves
     for b in fn.blocks:
         for o in (*b.ops, b.term):
             if o.kind not in ("call", *(("tail",) if tails else ())) or not o.args or not isinstance(o.args[0], int) or o.args[0] in out:
@@ -299,7 +301,8 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
             if len(slots) == len(conv.slots) and o.kind == "call":
                 slots += stacked(fn, conv, o, d)
             if o.kind == "tail" and last < 0:
-                continue                             # passes on only what it was given: no reading (above)
+                silent.append(o.args[0])             # passes on only what it was given: no reading of its own (above)
+                continue
             result = None
             back = dict(zip(o.attr("defs") or (), o.defs)) if o.kind == "call" else {}  # type: ignore[call-overload]
             whole = back.get(conv.result_int) in direct and back.get(conv.result_float) not in direct
@@ -318,7 +321,10 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
     entry = {v: _path(d, v) for v in out}
     for v in out:
         fewest[entry[v]] = min(most[v], fewest.get(entry[v], most[v]))
-    return {v: Signature(s.params[:fewest[entry[v]]], s.result, s.evidence) for v, s in out.items()}
+    read = {v: Signature(s.params[:fewest[entry[v]]], s.result, s.evidence) for v, s in out.items()}
+    # and a jump that shows nothing takes what the calls through its entry do
+    shown = {entry[v]: s for v, s in read.items()}
+    return read | {v: replace(shown[at], result=None) for v in silent if (at := _path(d, v)) in shown}
 
 
 

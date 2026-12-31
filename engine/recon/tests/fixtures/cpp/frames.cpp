@@ -247,3 +247,24 @@ extern "C" __declspec(noinline) double Whole(const double* p, bool* ok)
         *ok = v > 1.0;
     return v;
 }
+
+struct Page { Page* next; };
+struct Pages { long long used; Page* first; };
+
+extern "C" void (*release)(void*) = 0;
+
+extern "C" __declspec(noinline) void Emptied(Pages* all)
+{
+    Page* p = all->first;
+    while (p) {
+        Page* next = p->next;
+        release(p);
+        p = next;
+    }
+    release(all);
+}
+
+extern "C" __declspec(noinline) void Silent(void* p)
+{
+    release(p);
+}

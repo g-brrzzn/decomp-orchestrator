@@ -122,6 +122,16 @@ def test_two_floats_moved_as_one_are_two_and_a_double_is_one(name, says, never, 
     assert says in text and never not in text, text
 
 
+def test_a_jump_through_a_pointer_takes_what_the_calls_through_it_take(target, done):
+    """The last call only hands on what the function was given; the one in the loop, through the same pointer, shows it
+    takes one argument. Alone, such a jump still says nothing."""
+    rows, out = done
+    row = rows[hex(target.s.names["Emptied"][0])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("refused"))
+    assert "(arg1);" in (out / "out" / row["source"]).read_text()
+    assert rows[hex(target.s.names["Silent"][0])]["reason"] == "INDIRECT_CALL"
+
+
 def test_a_small_field_returned_as_an_int_is_an_int(target, done):
     """A caller that uses the whole of it keeps its own signature: read as a byte, the rest would be a value nobody set."""
     rows, out = done
