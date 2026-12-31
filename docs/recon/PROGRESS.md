@@ -15,10 +15,10 @@ orders of magnitude only. Since `7a2f884` the whole-program analysis is done onc
 
 What stops these functions decides the next step, so these numbers are the engine's best case.
 
-| | `b471e66`: upstream's engine, before this branch | `619f265` | times |
+| | `b471e66`: upstream's engine, before this branch | `264447b` | times |
 |---|---:|---:|---:|
-| byte-matched functions, of 1,986 | 436 (22.0%) | 991 (49.9%) | 2.3x |
-| bytes byte-matched, of 344,706 | 7,794 (2.3%) | 41,888 (12.2%) | 5.4x |
+| byte-matched functions, of 1,986 | 436 (22.0%) | 995 (50.1%) | 2.3x |
+| bytes byte-matched, of 344,706 | 7,794 (2.3%) | 42,076 (12.2%) | 5.4x |
 | functions with source, of 1,986 | 680 (34.2%) | 1,895 (95.4%) | 2.8x |
 | bytes with source, of 344,706 | 19,947 (5.8%) | 262,294 (76.1%) | 13.1x |
 | functions byte-matched by the first and not by the last | | 0 | |
@@ -38,24 +38,25 @@ What stops these functions decides the next step, so these numbers are the engin
 | 2026-12-31 | `a3e3c00` | G4: the frame, switches, results | image | 969 (+436), 48.8% | 3 | 93.9% | 74.3% | 33 of 794 | 5 of 1158 | 247 min |
 | 2026-12-31 | `3229567` | a small field returned as an int is an int | image | 975 (+6), 49.1% | 0 | 94.1% | 74.4% | 33 of 794 | 5 of 1158 | 301 min |
 | 2026-12-31 | `619f265` | results left out, last calls through a table, arguments too many | image | 991 (+16), 49.9% | 0 | 95.4% | 76.1% | 21 of 805 | 1 of 1184 | 309 min |
+| 2026-12-31 | `264447b` | what was computed is kept (G6); the check and the analysis made faster | image | 995 (+4), 50.1% | 0 | 95.4% | 76.1% | 21 of 805 | 1 of 1184 | 136 min |
 
 ### Latest
 
-Engine `619f265`, 2026-12-31: results left out, last calls through a table, arguments too many. *Was*: at `b471e66`, 2026-12-09.
+Engine `264447b`, 2026-12-31: what was computed is kept (G6); the check and the analysis made faster. *Was*: at `b471e66`, 2026-12-09.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| zlib | 66 | 17, 25.8% (was 9.1%) | 93.9% (was 31.8%) | 51.0% | 0 of 0 | 0 of 0 | 13 min |
-| lua | 348 | 120, 34.5% (was 8.9%) | 95.7% (was 12.4%) | 72.3% | 0 of 0 | 0 of 0 | 59 min |
-| tinyxml2 | 387 | 221, 57.1% (was 19.9%) | 99.5% (was 24.0%) | 99.0% | 0 of 202 | 0 of 309 | 25 min |
-| box2d | 690 | 345, 50.0% (was 24.5%) | 94.5% (was 43.6%) | 75.0% | 5 of 274 | 0 of 503 | 161 min |
-| pugixml | 495 | 288, 58.2% (was 30.9%) | 93.5% (was 44.8%) | 81.6% | 16 of 329 | 1 of 372 | 51 min |
-| **all** | 1986 | 991, 49.9% | 95.4% | 76.1% | 21 of 805 | 1 of 1184 | 309 min |
+| zlib | 66 | 17, 25.8% (was 9.1%) | 93.9% (was 31.8%) | 51.0% | 0 of 0 | 0 of 0 | 9 min |
+| lua | 348 | 120, 34.5% (was 8.9%) | 95.7% (was 12.4%) | 72.3% | 0 of 0 | 0 of 0 | 34 min |
+| tinyxml2 | 387 | 221, 57.1% (was 19.9%) | 99.5% (was 24.0%) | 99.0% | 0 of 202 | 0 of 309 | 12 min |
+| box2d | 690 | 349, 50.6% (was 24.5%) | 94.5% (was 43.6%) | 75.0% | 5 of 274 | 0 of 503 | 66 min |
+| pugixml | 495 | 288, 58.2% (was 30.9%) | 93.5% (was 44.8%) | 81.6% | 16 of 329 | 1 of 372 | 14 min |
+| **all** | 1986 | 995, 50.1% | 95.4% | 76.1% | 21 of 805 | 1 of 1184 | 136 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
-| 1-32 | 669 | 92.8% | 99.6% |
-| 33-128 | 710 | 44.2% | 98.6% |
+| 1-32 | 669 | 93.0% | 99.6% |
+| 33-128 | 710 | 44.6% | 98.6% |
 | 129-512 | 477 | 11.3% | 91.4% |
 | 513+ | 130 | 1.5% | 71.5% |
 
@@ -75,15 +76,15 @@ Engine `619f265`, 2026-12-31: results left out, last calls through a table, argu
 | compiled, but this many instructions away | functions |
 |---|---:|
 | 1 | 58 |
-| 2-4 | 106 |
-| 5-16 | 331 |
-| 17+ | 401 |
+| 2-4 | 110 |
+| 5-16 | 328 |
+| 17+ | 396 |
 
 ## Projects held out
 
 Never looked at to decide a change: what to expect of an executable the engine has not seen. When a held-out function is studied to fix the engine, its project moves to the table above and another takes its place.
 
-| | `b471e66`: upstream's engine, before this branch | `619f265` | times |
+| | `b471e66`: upstream's engine, before this branch | `264447b` | times |
 |---|---:|---:|---:|
 | byte-matched functions, of 839 | 306 (36.5%) | 414 (49.3%) | 1.4x |
 | bytes byte-matched, of 124,457 | 3,168 (2.5%) | 8,100 (6.5%) | 2.6x |
@@ -98,18 +99,19 @@ Never looked at to decide a change: what to expect of an executable the engine h
 | 2026-12-31 | `b471e66` | upstream's engine, before this branch | map | 306, 36.5% | 0 | 41.1% | 3.7% | 1 of 185 | 0 of 230 | 11 min |
 | 2026-12-31 | `a3e3c00` | G4: the frame, switches, results | image | 412 (+106), 49.1% | 0 | 84.7% | 47.2% | 10 of 249 | 0 of 329 | 41 min |
 | 2026-12-31 | `619f265` | results left out, last calls through a table, arguments too many | image | 414 (+2), 49.3% | 0 | 85.8% | 53.4% | 9 of 249 | 0 of 331 | 55 min |
+| 2026-12-31 | `264447b` | what was computed is kept (G6); the check and the analysis made faster | image | 414 (+0), 49.3% | 0 | 85.8% | 53.4% | 9 of 249 | 0 of 331 | 29 min |
 
 ### Latest
 
-Engine `619f265`, 2026-12-31: results left out, last calls through a table, arguments too many. *Was*: at `b471e66`, 2026-12-31.
+Engine `264447b`, 2026-12-31: what was computed is kept (G6); the check and the analysis made faster. *Was*: at `b471e66`, 2026-12-31.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| zstd | 134 | 48, 35.8% (was 24.6%) | 76.1% (was 32.1%) | 46.1% | 0 of 0 | 0 of 0 | 7 min |
-| blake3 | 18 | 3, 16.7% (was 0.0%) | 55.6% (was 5.6%) | 59.8% | 0 of 0 | 0 of 0 | 16 min |
-| luau | 400 | 280, 70.0% (was 59.2%) | 95.8% (was 64.2%) | 59.4% | 9 of 249 | 0 of 331 | 16 min |
-| sqlite | 287 | 83, 28.9% (was 12.5%) | 78.4% (was 15.3%) | 50.7% | 0 of 0 | 0 of 0 | 15 min |
-| **all** | 839 | 414, 49.3% | 85.8% | 53.4% | 9 of 249 | 0 of 331 | 55 min |
+| zstd | 134 | 48, 35.8% (was 24.6%) | 76.1% (was 32.1%) | 46.1% | 0 of 0 | 0 of 0 | 4 min |
+| blake3 | 18 | 3, 16.7% (was 0.0%) | 55.6% (was 5.6%) | 59.8% | 0 of 0 | 0 of 0 | 9 min |
+| luau | 400 | 280, 70.0% (was 59.2%) | 95.8% (was 64.2%) | 59.4% | 9 of 249 | 0 of 331 | 9 min |
+| sqlite | 287 | 83, 28.9% (was 12.5%) | 78.4% (was 15.3%) | 50.7% | 0 of 0 | 0 of 0 | 7 min |
+| **all** | 839 | 414, 49.3% | 85.8% | 53.4% | 9 of 249 | 0 of 331 | 29 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
@@ -134,6 +136,6 @@ Engine `619f265`, 2026-12-31: results left out, last calls through a table, argu
 | compiled, but this many instructions away | functions |
 |---|---:|
 | 1 | 12 |
-| 2-4 | 35 |
-| 5-16 | 123 |
-| 17+ | 135 |
+| 2-4 | 37 |
+| 5-16 | 122 |
+| 17+ | 134 |

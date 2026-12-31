@@ -44,8 +44,10 @@ as `NONE NOT_FOUND`. Its report is `report-stripped.md`.
 ### How long it takes, and the quick look
 
 A `run` works through all its projects from one queue: each project's whole-program analysis, then its functions, the
-longest first by what they took last time. Most of the time goes to a few of them (in the run of `3229567` a tenth of the
-functions took two thirds of it).
+longest first by what they took last time.
+
+All nine projects, 2,825 functions, 11 processes on a 12-thread desktop computer, nothing kept from earlier (`--fresh`): 19 min 29 s at
+`264447b`. The measurement before it, with a queue for each project and the check as it was, took about 48 minutes.
 
 ```sh
 python lab/lab.py quick --data D --upstream E:\sd --jobs 8 [--sample 40] [--slowest 20] [--held-out]
