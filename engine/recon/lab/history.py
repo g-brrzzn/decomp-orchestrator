@@ -2,8 +2,8 @@
 """The lab's measurements over time: `history.json` (one entry per measured engine) and the page made of it.
 
 An entry keeps, for each project: what became of the functions, by size too, the worker time they took, the reasons left,
-which functions were byte-matched (so that a match lost later shows), and how many functions whose decorated name says
-they return a value are written `void`, which no execution check can see. The page (`docs/recon/PROGRESS.md`) is a pure function of the file: it is written again by every `record`.
+which functions were byte-matched (so that a match lost later shows), and how many functions are written `void` though
+their decorated name says they return a value, or with more parameters than it says: no execution check can see either. The page (`docs/recon/PROGRESS.md`) is a pure function of the file: it is written again by every `record`.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ PAGE = LAB.parents[2] / "docs/recon/PROGRESS.md"
 SOURCE = ("BYTE_MATCHED", "COMPILED", "SEMANTICALLY_VALID")
 SIZES = (("1-32", 32), ("33-128", 128), ("129-512", 512), ("513+", 1 << 40))
 NEAR = (("1", 1), ("2-4", 4), ("5-16", 16), ("17+", 1 << 40))
-HEAD = re.compile(r"^(\S.*?) \**Function[0-9A-F]+\([^;]*$", re.M)
+HEAD = re.compile(r"^(\S.*?) \**Function[0-9A-F]+\(([^;\n]*)\)$", re.M)
 
 
 def _mark(r: dict) -> str:
@@ -31,31 +31,55 @@ def _band(n: int, bands) -> str:
     return next(name for name, top in bands if n <= top)
 
 
-def _returned(name: str) -> str | None:
-    """The type a decorated C++ function's name says it returns, or None when it does not say (C, constructors) or cannot
-    be read here (the names are undecorated by the system's own library)."""
+def _declared(name: str) -> tuple[str, int, int] | None:
+    """(the type returned, fewest and most parameters) of a function by its decorated C++ name, `this` counted, and, in the
+    most, the address of a structure it may return through; None when the name does not say (C, constructors, `...`) or
+    cannot be read here (names are undecorated by the system's own library)."""
     import ctypes
 
     if not name.startswith("?") or name.startswith(("??0", "??1", "??_")) or not hasattr(ctypes, "WinDLL"):
         return None
     text = ctypes.create_string_buffer(4096)
     ctypes.WinDLL("dbghelp").UnDecorateSymbolName(name.encode(), text, len(text), 0)
-    m = re.match(r"(?:(?:public|private|protected): )?(?:virtual |static )*(.*?) ?__cdecl", text.value.decode(errors="replace"))
-    return m[1] if m else None
+    m = re.match(r"(?:(public|private|protected): )?((?:virtual |static )*)(.*?) ?__cdecl (.*)$", text.value.decode(errors="replace"))
+    if m is None:
+        return None
+    access, how, kind, rest = m.groups()
+    rest = re.sub(r"(const|volatile|__ptr64|\s)+$", "", rest)
+    depth, start = 0, len(rest)
+    while start and (depth or start == len(rest)):       # back to the parenthesis that opens the parameters
+        start -= 1
+        depth += (rest[start] == ")") - (rest[start] == "(")
+    listed = rest[start + 1:-1]
+    if "..." in listed:
+        return None
+    n = 0 if listed.strip() in ("", "void") else 1
+    for k, c in enumerate(listed):
+        depth += (c in "(<") - (c in ")>")
+        n += c == "," and depth == 0
+    n += access is not None and "static" not in how
+    by_address = re.match(r"(struct|class|union) ", kind) is not None and not re.search(r"[*&]( __ptr64)?( const)?$", kind)
+    return kind, n, n + by_address
 
 
-def results_lost(rows: list[dict]) -> tuple[int, int]:
-    """(functions written `void` that return something, functions with source known to return something)."""
-    lost = known = 0
+def against_names(rows: list[dict]) -> dict[str, int]:
+    """What the source says of itself against what the decorated names say, for the functions with source: `void_lost` of
+    `void_known` that return something are written `void`; `params_more` of `params_known` take more than they do."""
+    out = {"void_lost": 0, "void_known": 0, "params_more": 0, "params_known": 0}
     for r in rows:
         path = r.get("source_path")
-        kind = _returned(r.get("name") or "") if path and Path(path).is_file() else None
-        if kind is None or kind == "void":
+        said = _declared(r.get("name") or "") if path and Path(path).is_file() else None
+        heads = list(HEAD.finditer(Path(path).read_text(encoding="ascii", errors="replace"))) if said else []
+        if said is None or not heads:
             continue
-        m = HEAD.search(Path(path).read_text(encoding="ascii", errors="replace"))
-        known += 1
-        lost += m is not None and m[1].strip() == "void"
-    return lost, known
+        kind, _fewest, most = said
+        returned, params = heads[-1].groups()
+        out["params_known"] += 1
+        out["params_more"] += len(re.findall(r"\barg\d+\b", params)) > most
+        if kind != "void":
+            out["void_known"] += 1
+            out["void_lost"] += returned.strip() == "void"
+    return out
 
 
 def measure(rows: list[dict]) -> dict:
@@ -63,14 +87,13 @@ def measure(rows: list[dict]) -> dict:
     has = [r for r in rows if r["state"] in SOURCE]
     matched = [r for r in rows if r["state"] == "BYTE_MATCHED"]
     size = lambda rs: sum(r.get("size") or 0 for r in rs)  # noqa: E731
-    lost, known = results_lost(has)
     by = {}
     for name, _top in SIZES:
         some = [r for r in rows if _band(r.get("size") or 1, SIZES) == name]
         by[name] = [len(some), sum(r["state"] == "BYTE_MATCHED" for r in some), sum(r["state"] in SOURCE for r in some)]
     near = Counter(_band(r["nearest"], NEAR) for r in rows if r["state"] == "COMPILED" and r.get("nearest"))
     return {"functions": len(rows), "bytes": size(rows), "matched": len(matched), "matched_bytes": size(matched), "source": len(has), "source_bytes": size(has),
-            "worker_s": round(sum(r.get("seconds") or 0 for r in rows)), "void_lost": lost, "void_known": known, "sizes": by,
+            "worker_s": round(sum(r.get("seconds") or 0 for r in rows)), **against_names(has), "sizes": by,
             "matched_marks": " ".join(map(_mark, matched)), "near": dict(near), "none": dict(Counter(r["reason"] for r in rows if r["state"] == "NONE").most_common())}
 
 
@@ -132,14 +155,14 @@ def _overall(first: dict, last: dict) -> list[str]:
 
 
 def _steps(entries: list[dict]) -> list[str]:
-    out = ["| date | engine | what changed | functions from | byte-matched | matches lost | with source | bytes with source | results lost | worker time |",
-           "|---|---|---|---|---:|---:|---:|---:|---:|---:|"]
+    out = ["| date | engine | what changed | functions from | byte-matched | matches lost | with source | bytes with source | results lost | parameters too many | worker time |",
+           "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     before = None
     for i, e in enumerate(entries):
         t = total(e["projects"])
         gain = "" if before is None or before["functions"] != t["functions"] else f" ({t['matched'] - before['matched']:+d})"
         out.append(f"| {e['measured'][:10]} | `{e['engine']}` | {e['label']} | {e.get('functions_from', 'image')} | {t['matched']}{gain}, {_pct(t['matched'], t['functions'])} | "
-                   f"{matches_lost(entries[:i], e)} | {_pct(t['source'], t['functions'])} | {_pct(t['source_bytes'], t['bytes'])} | {t['void_lost']} of {t['void_known']} | {_minutes(t)} |")
+                   f"{matches_lost(entries[:i], e)} | {_pct(t['source'], t['functions'])} | {_pct(t['source_bytes'], t['bytes'])} | {t['void_lost']} of {t['void_known']} | {t['params_more']} of {t['params_known']} | {_minutes(t)} |")
         before = t
     return out
 
@@ -153,10 +176,11 @@ def _latest(e: dict, first: dict | None) -> list[str]:
     t = total(e["projects"])
     out = [f"Engine `{e['engine']}`, {e['measured'][:10]}: {e['label']}."
            + (f" *Was*: at `{first['engine']}`, {first['measured'][:10]}." if first else ""), "",
-           "| project | functions | byte-matched | with source | bytes with source | results lost | worker time |", "|---|---:|---:|---:|---:|---:|---:|"]
+           "| project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |",
+           "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for name, p in [*e["projects"].items(), ("**all**", t)]:
         out.append(f"| {name} | {p['functions']} | {p['matched']}, {_pct(p['matched'], p['functions'])}{_was(first, name, 'matched')} | {_pct(p['source'], p['functions'])}{_was(first, name, 'source')} | "
-                   f"{_pct(p['source_bytes'], p['bytes'])} | {p['void_lost']} of {p['void_known']} | {_minutes(p)} |")
+                   f"{_pct(p['source_bytes'], p['bytes'])} | {p['void_lost']} of {p['void_known']} | {p['params_more']} of {p['params_known']} | {_minutes(p)} |")
     out += ["", "| size (bytes) | functions | byte-matched | with source |", "|---|---:|---:|---:|"]
     out += [f"| {n} | {a} | {_pct(b, a)} | {_pct(c, a)} |" for n, (a, b, c) in t["sizes"].items()]
     out += ["", "| no source because | functions |", "|---|---:|"]
@@ -173,7 +197,8 @@ def page(entries: list[dict]) -> str:
            "whether the engine found them in the image alone or was given the linker's map, which is the easier of the two. *Byte-matched*:",
            "the source compiles to the target's bytes. *With source*: that, or source that agrees with the code in the execution check. *Matches lost*: functions",
            "byte-matched by some earlier engine and not by this one. *Results lost*: functions written",
-           "`void` whose decorated name says they return a value, of those where a name says so; the execution check cannot see these.",
+           "`void` whose decorated name says they return a value, of those where a name says so. *Parameters too many*: functions written",
+           "with more than their name says. The execution check can see neither.",
            "*Worker time*: what the functions took, summed over the workers, on one desktop computer that was also doing other work: good for",
            "orders of magnitude only. Since `7a2f884` the whole-program analysis is done once, before the workers, and is not in it.", ""]
     for kind, title, about in (

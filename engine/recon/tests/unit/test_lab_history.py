@@ -38,7 +38,26 @@ def test_a_value_written_as_void_is_a_result_lost(tmp_path):
     kept.write_text("float Function10(float arg1)\n{\n    return arg1;\n}\n")
     name = "?half@@YAMM@Z"             # float half(float)
     rows = [row("COMPILED", name=name, source_path=str(p)) for p in (lost, kept)] + [row("COMPILED", name="plain_c", source_path=str(lost))]
-    assert history.results_lost(rows) == (1, 2)
+    assert history.against_names(rows) == {"void_lost": 1, "void_known": 2, "params_more": 0, "params_known": 2}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="names are undecorated by the system's library")
+@pytest.mark.parametrize("name, says", [
+    ("?half@@YAMM@Z", ("float", 1, 1)),
+    ("?InsertEndChild@XMLNode@tinyxml2@@QEAAPEAV12@PEAV12@@Z", ("class tinyxml2::XMLNode * __ptr64", 2, 2)),
+    ("??G@YA?AUb2Vec2@@AEBU0@0@Z", ("struct b2Vec2", 2, 3)),
+    ("plain_c", None),
+])
+def test_what_a_decorated_name_says(name, says):
+    assert history._declared(name) == says
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="names are undecorated by the system's library")
+def test_more_parameters_than_the_name_says_are_counted(tmp_path):
+    f = tmp_path / "a.cpp"
+    f.write_text("float Function20(float arg1, int arg2);\n\nfloat Function10(float arg1, long long arg2)\n{\n    return Function20(arg1, 1);\n}\n")
+    got = history.against_names([row("COMPILED", name="?half@@YAMM@Z", source_path=str(f))])
+    assert (got["params_more"], got["params_known"]) == (1, 1)
 
 
 def test_the_sets_have_their_own_tables_and_gains():
