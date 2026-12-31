@@ -560,7 +560,7 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
             taken = _frame_for_signature(fn, conv, abi)
         except Variadic:
             raise NotReconstructed("LOCAL_IN_MEMORY") from None        # its own argument list, walked in memory
-        fn = _tidy(fr.settle(_tidy(fr.halves(fr.overflows(fn)), abi), conv, abi, taken), abi)
+        fn = _tidy(fr.settle(_tidy(fr.pairs(_tidy(fr.halves(fr.overflows(fn)), abi)), abi), conv, abi, taken), abi)
     for _ in range(ROUND):
         before = fn.blocks
         fn = _tidy(_cleaned(narrow(fn)), abi)

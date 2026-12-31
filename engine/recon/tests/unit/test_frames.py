@@ -113,6 +113,15 @@ def test_a_loop_longer_than_a_run_is_checked_to_its_end(target, done):
     assert "^" not in text and re.search(r"<|>=|!=", text), text
 
 
+@pytest.mark.parametrize("name, says, never", [("Swapped", "member", "double"), ("Joined", "float", "double"), ("Whole", "double", "float ")])
+def test_two_floats_moved_as_one_are_two_and_a_double_is_one(name, says, never, target, done):
+    rows, out = done
+    row = rows[hex(target.s.names[name][0])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("refused"))
+    text = (out / "out" / row["source"]).read_text()
+    assert says in text and never not in text, text
+
+
 def test_a_small_field_returned_as_an_int_is_an_int(target, done):
     """A caller that uses the whole of it keeps its own signature: read as a byte, the rest would be a value nobody set."""
     rows, out = done

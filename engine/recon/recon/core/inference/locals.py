@@ -93,6 +93,104 @@ def halves(fn: Fn) -> Fn:
     return replace(fn, blocks=tuple(done), types=e.types)
 
 
+def _users(fn: Fn) -> dict[Arg, list]:
+    out: dict[Arg, list] = {}
+    for b in fn.blocks:
+        for x in (*b.phis, *b.ops, b.term):
+            for a in ([a for _k, a in x.args] if isinstance(x, Phi) else x.args):
+                out.setdefault(a, []).append(x)
+    return out
+
+
+def _lane(fn: Fn, d: dict, a: Arg, k: int) -> tuple[Arg, int] | None:
+    """Where the `k`-th 4 bytes of a value come from: (a value of 4 bytes, 0), or (one of 8, which half); None if not told."""
+    zero = Const(0, 32), 0
+    w = fn.width(a)
+    if isinstance(a, Const):
+        return Const(a.value >> 32 * k & (1 << 32) - 1, 32), 0
+    if w == 32 and k == 0:
+        return a, 0
+    o = d.get(a)
+    if isinstance(o, Op) and o.kind in ("cat", "zext"):
+        low = o.args[-1]
+        n = fn.width(low)
+        if 32 * (k + 1) <= n:
+            return _lane(fn, d, low, k)
+        if n % 32 == 0 and 32 * k >= n:
+            return _lane(fn, d, o.args[0], k - n // 32) if o.kind == "cat" else zero
+    elif isinstance(o, Op) and o.kind == "trunc":
+        return _lane(fn, d, o.args[0], k)
+    elif isinstance(o, Op) and o.kind == "lshr" and isinstance(o.args[1], Const) and o.args[1].value % 32 == 0:
+        k += o.args[1].value // 32
+        return _lane(fn, d, o.args[0], k) if 32 * (k + 1) <= w else zero
+    return (a, k) if w == 64 else None
+
+
+def pairs(fn: Fn) -> Fn:
+    """Two values of 4 bytes moved as one of 8 in a 16-byte register (two floats: a point) are two: read, put together and
+    written each on its own. Eight bytes no such register takes apart or puts together stay as they are."""
+    d = {v: o for v, (_b, o) in fn.defining().items()}
+    users = _users(fn)
+    e = _Values(fn)
+    halves_of: dict[int, tuple[Arg, Arg]] = {}         # a value of 8 bytes -> (its low half, its high half)
+    changed = False
+
+    def taken_apart(v: int) -> bool:
+        """Whether a 16-byte register's upper 4 bytes of the value are used on their own, as nothing uses those of a `double`."""
+        wide = [u.defs[0] for u in users.get(v, ()) if isinstance(u, Op) and u.kind == "zext" and fn.width(u.defs[0]) == 128]
+        return any(isinstance(x, Op) and x.kind == "lshr" and x.args[1] == Const(32, 8) for u in wide for x in users.get(u, ()))
+
+    def new(kind: str, args: tuple[Arg, ...], w: int, ops: list[Op], o: Op) -> int:
+        v = e.fresh(w)
+        ops.append(Op(kind, (v,), args, (), (), o.at))
+        return v
+
+    def above(o: Op, ops: list[Op]) -> int:
+        return new("add", (o.args[0], Const(4, 64)), 64, ops, o)
+
+    def both(o: Op, low: Arg, high: Arg, ops: list[Op]) -> None:
+        halves_of[o.defs[0]] = (low, high)
+        ops.append(Op("cat", o.defs, (high, low), (), (), o.at))
+
+    parted: list[Block] = []
+    for b in fn.blocks:
+        ops: list[Op] = []
+        for o in b.ops:
+            w = fn.width(o.defs[0]) if o.defs else 0
+            from_wide = o.kind == "trunc" and fn.width(o.args[0]) > 64
+            low = _lane(fn, d, o.args[0], 0) if from_wide else None
+            high = _lane(fn, d, o.args[0], 1) if from_wide else None
+            if o.kind == "load" and w == 64 and not o.attr("atomic") and taken_apart(o.defs[0]):
+                first, second = e.fresh(32), e.fresh(32)
+                ops.append(replace(o, defs=(first,)))
+                ops.append(replace(o, defs=(second,), args=(above(o, ops),)))
+                both(o, first, second, ops)
+            elif w == 64 and low and high and fn.width(low[0]) == fn.width(high[0]) == 32:
+                both(o, low[0], high[0], ops)
+            elif w == 32 and low:
+                changed = True
+                v, k = low
+                if fn.width(v) == 32:
+                    ops.append(Op("or", o.defs, (v, Const(0, 32)), (), (), o.at))      # a copy: simplified away
+                else:
+                    ops.append(replace(o, args=(new("lshr", (v, Const(32, 8)), 64, ops, o) if k else v,)))
+            else:
+                ops.append(o)
+        parted.append(replace(b, ops=tuple(ops)))
+    done = []
+    for b in parted:                     # the stores, once every value has its halves
+        ops = []
+        for o in b.ops:
+            if o.kind == "store" and o.args[1] in halves_of and not o.attr("atomic"):
+                one, two = halves_of[o.args[1]]  # type: ignore[index]
+                ops.append(replace(o, args=(o.args[0], one)))
+                ops.append(replace(o, args=(above(o, ops), two)))
+            else:
+                ops.append(o)
+        done.append(replace(b, ops=tuple(ops)))
+    return replace(fn, blocks=tuple(done), types=e.types) if halves_of or changed else fn
+
+
 def overflows(fn: Fn) -> Fn:
     """Whether a product by a constant needs more than 64 bits (what `new T[n]` asks), said without a wider value."""
     d = {v: o for v, (_b, o) in fn.defining().items()}
@@ -334,4 +432,4 @@ def objects_of(fn: Fn) -> tuple[tuple[int, int], ...]:
     return tuple(sorted((int(o.attr("off")), int(o.attr("size"))) for _b, o in fn.ops() if o.kind == FRAME))  # type: ignore[call-overload]
 
 
-__all__ = ["APART", "STACK", "halves", "objects_of", "overflows", "settle"]
+__all__ = ["APART", "STACK", "halves", "objects_of", "overflows", "pairs", "settle"]

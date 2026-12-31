@@ -220,3 +220,30 @@ extern "C" __declspec(noinline) void AllNames(Pair* p)
         p->a = i + 1;
     }
 }
+
+struct Box { Spot lower, upper; };
+
+extern "C" __declspec(noinline) void Swapped(Box* to, const Box* from)
+{
+    Spot s;
+    s.x = from->upper.y;
+    s.y = from->upper.x;
+    to->lower = s;
+    to->upper = from->lower;
+}
+
+extern "C" __declspec(noinline) void Joined(Box* to, const Spot* a, const Spot* b)
+{
+    Spot s;
+    s.x = a->x < b->x ? a->x : b->x;
+    s.y = a->y < b->y ? a->y : b->y;
+    to->lower = s;
+}
+
+extern "C" __declspec(noinline) double Whole(const double* p, bool* ok)
+{
+    double v = *p;
+    if (ok)
+        *ok = v > 1.0;
+    return v;
+}
