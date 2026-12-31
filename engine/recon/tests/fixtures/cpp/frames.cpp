@@ -123,3 +123,27 @@ extern "C" __declspec(noinline) int KindOr(const unsigned char* p, int other)
     int k = Kind(p);
     return k == 0 ? other : k - 3;
 }
+
+extern "C" __declspec(noinline) bool Noted(unsigned char* p, int v)
+{
+    bool big = v > 3;
+    p[1] = big;
+    return big;
+}
+
+extern "C" __declspec(noinline) bool NotedIf(unsigned char* p, int v)
+{
+    if (!p)
+        return false;
+    return Noted(p + 4, v);
+}
+
+struct Spot { float x, y; };
+
+extern "C" __declspec(noinline) Spot Between(const Spot& a, const Spot& b)
+{
+    Spot s;
+    s.x = a.x - b.x;
+    s.y = a.y - b.y;
+    return s;
+}

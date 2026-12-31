@@ -269,7 +269,9 @@ class Generator:
                        inside=lambda at: self.p.image(at, 1) is not None).unit(body, rva)
         verdict = ev.compare(body, self.fn, self.p.conv, sig, self._called(callees, self.read_as(c)), size_of(t), self.p.image,
                              objects=objects_of(f))
-        return Candidate(c, unit, body, body.digest(), verdict, sig, body.assumptions, tuple(sorted({*self.fn.assumptions, *f.assumptions})), f.history, t)
+        return Candidate(c, unit, body, body.digest(), verdict, sig,
+                         tuple(sorted({*body.assumptions, *([ev.TRUTH] if ev.truths(body) else [])})),
+                         tuple(sorted({*self.fn.assumptions, *f.assumptions})), f.history, t)
 
     def _called(self, callees: dict[int, Signature], other: dict[int, Signature] | None = None) -> dict[int, Signature]:
         """Signatures for every call of the normal form, which may have calls the source-level form dropped."""

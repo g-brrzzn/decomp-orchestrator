@@ -18,7 +18,7 @@ from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference.signature import INT, Convention, NotReconstructed, Signature, Slot
 from recon.core.inference.sites import VARIADIC, call_sites, direct_callees, indirect_signatures, is_variadic, outgoing, stacked
-from recon.core.ir.model import Arg, Const, Fn, Op
+from recon.core.ir.model import Arg, Const, Fn, Op, Phi
 from recon.core.knowledge import MISSING, wait_for
 
 
@@ -61,11 +61,21 @@ def _results_used(fn: Fn, conv) -> set[tuple[int, str]]:
 
     d = {v: o for v, (_b, o) in fn.defining().items()}
     used = really_used(fn, caller_set(fn, conv, d))
+    returned: set = set()
     out: set[tuple[int, str]] = set()
+    if sg.low_byte_returned(fn, conv):           # what a call leaves at another exit is returned as well
+        todo = [dict(zip(b.term.attr("results"), b.term.args))[conv.result_int] for b in fn.blocks if b.term.kind == "return"]
+        while todo:
+            v = todo.pop()
+            if v not in returned:
+                returned.add(v)
+                if isinstance(d.get(v), Phi):
+                    todo += [a for _k, a in d[v].args if isinstance(a, int)]  # type: ignore[union-attr]
+        out |= {(b.term.args[0].value, conv.result_int) for b in fn.blocks if b.term.kind == "tail" and isinstance(b.term.args[0], Const)}
     for _b, o in fn.ops():
         if o.kind == "call" and isinstance(o.args[0], Const):
             for name, v in zip(o.attr("defs") or (), o.defs):
-                if v in used:
+                if v in used or v in returned:
                     out.add((o.args[0].value, name))
     return out
 

@@ -349,13 +349,27 @@ class World:
         return self.scalar(9, self.calls)
 
 
-def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], size, objects=()) -> tuple:
+#: the callees whose result the source returns as a truth value return 0 or 1
+TRUTH = "callee-returns-truth"
+
+
+def truths(body: A.Body) -> frozenset:
+    """The callees declared to return a truth value, in a function that returns one: what it hands on is then 0 or 1."""
+    if not isinstance(body.result, ty.Bool):
+        return frozenset()
+    return frozenset(x.target if isinstance(x, A.Call) else x.site for x in A.walk(body)
+                     if isinstance(x, (A.Call, A.CallThrough)) and isinstance(x.type, ty.Bool))
+
+
+def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], size, objects=(),
+              bits: frozenset = frozenset()) -> tuple:
     w = World(seed, image)
     w.objects = objects
 
     def call(target: int, args: tuple[int, ...], site: tuple | None = None) -> int:
-        r = callees[target if site is None else site].result
-        v = w.callee(target, args)
+        name = target if site is None else site
+        r = callees[name].result
+        v = w.callee(target, args) & (1 if name in bits else M64)
         return 0 if r is None else v & (1 << r.width) - 1
     m = Machine(w.read, w.write, call, size)
     try:
@@ -369,7 +383,8 @@ def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int,
         return ("rejected", str(e)), w, m
 
 
-def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], objects=()) -> tuple:
+def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], objects=(),
+            bits: frozenset = frozenset()) -> tuple:
     w = World(seed, image)
     w.objects = objects
     entry: dict[str, object] = {}
@@ -390,10 +405,11 @@ def _end_ir(fn: Fn, seed: int, image, conv: Convention, sig: Signature, callees:
     def values(at: object, have: dict[str, object], sp: int = 0) -> tuple[int, Signature]:
         # a call through a value is named by where it is, as the tree names it; its target is whatever the value was
         site = ("site", world.site)
-        s = callees[site] if site in callees else callees[at]  # type: ignore[index]
+        name = site if site in callees else at
+        s = callees[name]  # type: ignore[index]
         args = tuple(_low(have[conv.place(k, p.kind)], p.width) if k < len(conv.slots) else w.read(outgoing(conv, sp, k), p.width // 8)
                      for k, p in enumerate(s.params))
-        return w.callee(at, args), s  # type: ignore[arg-type]
+        return w.callee(at, args) & (1 if name in bits else M64), s  # type: ignore[arg-type]
 
     def call(target, have, sp):
         v, s = values(target, have, sp)
@@ -452,13 +468,14 @@ def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dic
     `objects`: the function's own objects, (offset in its frame, bytes); what they hold is compared at every call."""
     objects = tuple((FRAME + off, n) for off, n in objects)
     pointers = frozenset(k for k, p in enumerate(body.params) if isinstance(p.type, ty.Ptr))
+    bits = truths(body)
     complete = wraps = 0
     for seed in range(seeds):
         try:
-            want, a = _end_ir(fn, seed, image, conv, sig, callees, pointers, objects)
+            want, a = _end_ir(fn, seed, image, conv, sig, callees, pointers, objects, bits)
         except UndefinedControl:
             return Verdict(False, seed, complete, "undefined value reaches a call or the result")
-        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects)
+        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects, bits)
         wraps += m.wrapped
         if got[0] == "rejected":
             return Verdict(False, seed + 1, complete, got[1], wraps)
@@ -481,4 +498,4 @@ def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dic
     return Verdict(complete > 0, seeds, complete, "" if complete else "no run ended", wraps)
 
 
-__all__ = ["Machine", "OutOfSteps", "Rejected", "Verdict", "World", "compare", "run"]
+__all__ = ["Machine", "OutOfSteps", "Rejected", "TRUTH", "Verdict", "World", "compare", "run", "truths"]

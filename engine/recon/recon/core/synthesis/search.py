@@ -110,7 +110,7 @@ def reconstruct(program: Program, at: int, shop: Workshop, budget: bg.Budget | N
                 b.spend("compiles", len(take))
                 ask = [c for c in take if c.digest not in past.judged]
                 answers = iter(shop.judge(ask) if ask else [])
-                order: list[tuple[int, int, int]] = []
+                order: list[tuple[bool, int, int, int]] = []
                 for k, c in enumerate(take, done):
                     j = past.judged[c.digest] if c.digest in past.judged else next(answers)
                     trail.judged[c.digest] = j
@@ -124,11 +124,12 @@ def reconstruct(program: Program, at: int, shop: Workshop, budget: bg.Budget | N
                         continue
                     seen.add(j.key)
                     n["unknown_references"] += j.unknown
-                    order.append((j.distance, j.unknown, k))
-                done += len(take)
-                for dist, unknown, k in sorted(order):
                     # short of the target, a form that returns what the code says best comes before a nearer one that does not
-                    rank = (dist > 0 and r.candidates[k].choice.result > 0, dist, unknown, k)
+                    order.append((j.distance > 0 and c.choice.result > 0, j.distance, j.unknown, k))
+                done += len(take)
+                # those with no known difference first, whatever they return: each is verified until one is the target
+                for rank in sorted(order, key=lambda o: (o[1] > 0, o)):
+                    _other, dist, _unknown, k = rank
                     if best is None or rank < best:
                         best = rank
                         if out.state != COMPILED:

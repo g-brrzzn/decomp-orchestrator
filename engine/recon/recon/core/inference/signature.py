@@ -226,6 +226,14 @@ def _low_byte_set(fn: Fn, d: Mapping[int, object], a: Arg) -> bool:
     return False
 
 
+def low_byte_returned(fn: Fn, conv: Convention) -> bool:
+    """Whether some exit gives the integer result location its low byte alone (`xor al, al`): only a result is written so,
+    and what the other exits leave there is one too."""
+    d = {v: o for v, (_b, o) in fn.defining().items()}
+    return any(_low_byte_set(fn, d, dict(zip(b.term.attr("results"), b.term.args))[conv.result_int])  # type: ignore[call-overload]
+               for b in fn.blocks if b.term.kind == "return")
+
+
 #: 16-byte masks by which the compiler takes the sign of a floating value off, or turns it: the width of an element
 SIGN_MASKS = {sum(m << w * k for k in range(128 // w)): w for w in (32, 64) for m in ((1 << w - 1) - 1, 1 << w - 1)}
 
@@ -379,4 +387,4 @@ def zero_extended(fn: Fn, conv: Convention, callee: CalleeOf) -> bool:
     return True
 
 
-__all__ = ["CalleeOf", "Convention", "Evidence", "FLOAT", "FULL", "INT", "NotReconstructed", "Signature", "Slot", "computed", "results", "zero_extended"]
+__all__ = ["CalleeOf", "Convention", "Evidence", "FLOAT", "FULL", "INT", "NotReconstructed", "Signature", "Slot", "computed", "low_byte_returned", "results", "zero_extended"]
