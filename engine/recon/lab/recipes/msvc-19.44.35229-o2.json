@@ -1,0 +1,18 @@
+{
+  "compiler": {
+    "binary_sha256": "fe251ef50a1545b1b0835ee17b1e785459712b38d79e45b5c1d3d28970a36619",
+    "version": "19.44.35229 for x64 (toolset dir 14.44.35207, VS 2022 17.14)"
+  },
+  "flags": [
+    "/nologo",
+    "/c",
+    "/O2",
+    "/MD",
+    "/GS-",
+    "/EHsc",
+    "/GR",
+    "/fp:precise",
+    "/Gy"
+  ],
+  "sdk": "10.0.26100.0"
+}

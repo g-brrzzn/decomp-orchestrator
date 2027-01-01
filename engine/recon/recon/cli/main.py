@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     dc.add_argument("--out", required=True, help="where the pack, the sources, decompiled.cpp and summary.md go")
     dc.add_argument("--worktree", help="upstream worktree (the comparator and the recipes); default RECON_UPSTREAM_WORKTREE")
     dc.add_argument("--checkout", help="the checkout whose toolchain to use; default RECON_CHECKOUT, else the worktree")
-    dc.add_argument("--recipe", help="the recipe file; default the worktree's MSVC 19.16 /O2 recipe")
+    dc.add_argument("--recipe", help="the recipe file; default that of the compiler that made the image, when it is at hand, else MSVC 19.16 /O2")
     dc.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     dc.add_argument("--shard", type=int, default=12, help="functions per worker process")
     dc.add_argument("--timeout", type=int, default=3600, help="seconds a shard may take")

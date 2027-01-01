@@ -117,16 +117,6 @@ def fetch(p: dict, data: Path, tarballs: Path | None = None) -> Path:
 
 # ------------------------------------------------------------------------------------------------------------- build
 
-def lib_dirs(tool) -> list[Path]:
-    base = tool.root.parents[3]
-    out = [tool.root / "lib/x64"]
-    kits = base / "Windows Kits/10/Lib"
-    if kits.is_dir():
-        sdk = sorted(kits.iterdir())[-1]
-        out += [sdk / "ucrt/x64", sdk / "um/x64"]
-    return out
-
-
 def sizes_of(objs: list[Path]) -> dict[tuple[str, str], int]:
     """Each external function's size (its COMDAT section's, the recipe compiles with /Gy), by decorated name and object: an inline
     function has a copy in each object that uses it, not all of one size, and the map says whose the linker kept."""
@@ -171,13 +161,14 @@ def build(p: dict, data: Path, upstream: Path, tarballs: Path | None = None) -> 
         objs.append(obj)
     if not objs:
         raise SystemExit(f"[{p['name']}] nothing compiled")
-    libs = [f"/LIBPATH:{d}" for d in lib_dirs(tool)]
+    libs = [f"/LIBPATH:{d}" for d in tool.library_dirs()]
     link = ["/nologo", "/DLL", "/NOENTRY", "/OPT:NOREF", "/OPT:NOICF", "/INCREMENTAL:NO", "/MACHINE:X64", "/Brepro",
             "/MAP:image.map", "/OUT:image.dll", *libs, *map(str, objs), "msvcrt.lib", "vcruntime.lib", "ucrt.lib",
             "kernel32.lib", "legacy_stdio_definitions.lib"]
     code, out = tool.run("link", link, work, timeout=600)
-    unresolved = re.findall(r"unresolved external symbol (\S+) referenced in function (\S+)", out)
-    if code and unresolved and all(fn.startswith(("__scrt_", "_CRT_", "__vcrt_", "__acrt_")) or "dllmain" in fn.lower() for _s, fn in unresolved):
+    # by the message's number and its last word, the function that refers to the symbol: the words between are in the linker's language
+    unresolved = re.findall(r"error LNK2019: .*?(\S+)\s*$", out, re.M)
+    if code and unresolved and all(fn.startswith(("__scrt_", "_CRT_", "__vcrt_", "__acrt_")) or "dllmain" in fn.lower() for fn in unresolved):
         # Only the CRT's own start-up (pulled in by static initialisers) is unresolved: none of it is a lab target.
         code, out = tool.run("link", [*link, "/FORCE:UNRESOLVED"], work, timeout=600)
         code = 0 if (work / "image.dll").is_file() else code
@@ -571,7 +562,7 @@ def why(names: list[str] | None, data: Path, upstream: Path) -> None:
     roots: Counter = Counter()
     roots_b: Counter = Counter()
     ex: dict[str, list[str]] = defaultdict(list)
-    tool = cl.discover(str(upstream))
+    tool, _rec = toolchain(upstream)
     for p in projects(names):
         latest = data / "runs-stripped" / p["name"] / "latest.txt"
         if not latest.is_file():

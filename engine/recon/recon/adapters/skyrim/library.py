@@ -22,16 +22,12 @@ from recon.core import knowledge as kn
 #: the toolset's static libraries a program links code from, and the SDK's static C runtime
 TOOLSET_LIBS = ("msvcrt.lib", "libcmt.lib", "libvcruntime.lib", "vcruntime.lib", "legacy_stdio_definitions.lib", "libcpmt.lib",
                 "msvcprt.lib", "libconcrt.lib")
-SDK_LIBS = ("ucrt/x64/libucrt.lib",)
+SDK_LIBS = ("libucrt.lib",)
 
 
 def archives(tool: Toolchain) -> list[Path]:
-    out = [tool.root / "lib/x64" / n for n in TOOLSET_LIBS]
-    kits = tool.root.parents[3] / "Windows Kits/10/Lib"
-    if kits.is_dir():
-        sdk = sorted(kits.iterdir())[-1]
-        out += [sdk / n for n in SDK_LIBS]
-    return [p for p in out if p.is_file()]
+    own, *sdk = tool.library_dirs()
+    return [p for p in (*(own / n for n in TOOLSET_LIBS), *(d / n for d in sdk for n in SDK_LIBS)) if p.is_file()]
 
 
 def looked_at(pack: Pack) -> dict[int, int]:

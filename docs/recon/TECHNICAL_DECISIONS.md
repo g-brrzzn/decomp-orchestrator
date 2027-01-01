@@ -806,3 +806,14 @@ may take the arguments every call of this function sets; an address in memory th
 and a function whose address is taken is named, so that the compiler may call it directly.
 
 Not represented yet: guarded `static` variables, members cleaned up inside a constructor, and returned objects with a flag.
+
+## D-079 · 2027-01-01 · The compiler is read from the image, and looked for on the machine
+`recon decompile` compiled every image with one recipe. The Rich header, which Microsoft's linker writes, names the build of each
+tool that made the image's objects; with the linker's version in the PE header it is the compiler's own version
+(`x64_msvc/maker.py`). The build taken is the linker's when it also compiled something, since a program of one file has fewer
+objects of its own than of the runtime, else the one with most objects. It is right for the lab's 29 images, of two compilers.
+
+`decompile` takes the recipe of that version when there is one and its compiler is at hand, else the default one, and says which
+in the summary. A compiler a recipe pins by digest may now also be one Visual Studio installed on the machine: the digest makes it
+the same one. An image optimised as a whole (`/GL`) is reported, as its functions need not keep to the calling convention.
+Optimising for size or for speed is not told apart yet.

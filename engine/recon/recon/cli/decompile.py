@@ -26,9 +26,27 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parents[2]
 RECIPE = "reconstruction/recipes/msvc-19.16.27054-o2.json"
+#: a recipe's file, by the version of the compiler it pins
+RECIPES = "msvc-{version}-o2.json"
 SOURCE_STATES = ("BYTE_MATCHED", "COMPILED", "SEMANTICALLY_VALID")
 BUCKETS = (16, 64, 256, 1024, 1 << 40)
 
+
+def recipe_for(version: str | None, worktree: Path, checkout: Path) -> tuple[Path, str]:
+    """The recipe of the compiler that made the image, when it is known and at hand, else the default one; and what to say of it."""
+    from recon.adapters.x64_msvc import cl
+
+    default = worktree / RECIPE
+    if version is None:
+        return default, "the image does not say which compiler made it"
+    for f in (d / RECIPES.format(version=version) for d in (worktree / "reconstruction/recipes", ENGINE / "lab/recipes")):
+        if f.is_file():
+            try:
+                cl.discover(checkout, json.loads(f.read_text(encoding="utf-8"))["compiler"]["binary_sha256"])
+            except cl.ToolchainUnavailable:
+                return default, f"made by MSVC {version}, which is not installed here"
+            return f, f"made by MSVC {version}"
+    return default, f"made by MSVC {version}, for which there is no recipe"
 
 def _command(pack: Path, worktree: Path, recipe: Path, checkout: Path | None, out: Path, knowledge: Path) -> list[str]:
     cmd = [sys.executable, "-B", "-m", "recon", "reconstruct", "--pack", str(pack), "--worktree", str(worktree), "--recipe", str(recipe),
@@ -97,6 +115,7 @@ def summary(rows: list[dict], found: dict, exe: str) -> str:
              f"Functions found: {found['functions']}, covering {found['pct_code_covered']}% of the image's code.", "",
              f"With source: **{len(has)} of {total} functions ({100 * len(has) / max(1, total):.1f}%), "
              f"{100 * sum(r['size'] for r in has) / total_b:.1f}% of their bytes**.", "",
+             f"Compiler: {found['compiler']['image'] or 'not said by the image'}; recipe used: {found['compiler']['recipe']}.", "",
              "| state | functions | bytes |", "|---|---:|---:|"]
     for s in (*SOURCE_STATES, "NONE"):
         sel = [r for r in rows if r["state"] == s]
@@ -127,6 +146,7 @@ def combined(rows: list[dict]) -> str:
 def cmd_decompile(args) -> int:
     from recon.adapters.skyrim.discover import write_pack
     from recon.adapters.x64_msvc import validate as v
+    from recon.adapters.x64_msvc.maker import maker
 
     exe, out = Path(args.exe), Path(args.out)
     worktree = Path(args.worktree or os.environ.get("RECON_UPSTREAM_WORKTREE", ""))
@@ -141,12 +161,19 @@ def cmd_decompile(args) -> int:
         if not validated:
             raise ValueError("no usable lift_coverage.json: run validate-lift --write")
         pack, found = write_pack(exe, out / "pack", worktree, validated)
+        made = maker(exe.read_bytes())
     except (OSError, ValueError) as e:
         print(f"cannot use the input: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     except Exception as e:  # noqa: BLE001 - a file that is no x64 PE image, or a malformed one
         print(f"cannot read the executable: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
+    if not args.recipe:
+        recipe, said = recipe_for(made.version if made else None, worktree, checkout)
+        print(f"{said}; compiling with {recipe.stem}", file=sys.stderr, flush=True)
+    found["compiler"] = {"image": made.version if made else None, "recipe": recipe.stem}
+    if made is not None and made.whole_program:
+        print("the program was optimised as a whole (/GL): its functions do not keep to the calling convention, so fewer will match", file=sys.stderr)
     functions = json.loads(pack.read_text(encoding="utf-8"))["functions"]
     rvas = sorted(f["rva"] for f in functions if args.max_bytes is None or f["size"] <= args.max_bytes)
     size = {f["rva"]: f["size"] for f in functions}

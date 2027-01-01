@@ -64,10 +64,24 @@ class Toolchain:
         """The toolset's headers, then the SDK's, in the order the checkout's wrappers give them."""
         out = [self.root / "include"]
         base = self.root.parents[3]            # <base>/VC/Tools/MSVC/<version>
-        for kits in (base / "Windows Kits/10/Include", base / "kits/10/include", base.parent / "kits/10/include"):
+        for kits in (base / "Windows Kits/10/Include", base / "kits/10/include", base.parent / "kits/10/include", *self._installed("Include")):
             if kits.is_dir():
                 for sdk in sorted(kits.iterdir())[-1:]:
                     out += [sdk / d for d in ("shared", "ucrt", "um", "winrt")]
+                break
+        return out
+
+    def _installed(self, part: str) -> list[Path]:
+        """Where Visual Studio's own installer puts the SDK: beside the directory it is installed under."""
+        return [up / "Windows Kits/10" / part for up in self.root.parents[4:]]
+
+    def library_dirs(self) -> list[Path]:
+        """The toolset's import and static libraries, then the SDK's."""
+        out = [self.root / "lib/x64"]
+        for kits in (self.root.parents[3] / "Windows Kits/10/Lib", *self._installed("Lib")):
+            if kits.is_dir():
+                sdk = sorted(kits.iterdir())[-1]
+                out += [sdk / "ucrt/x64", sdk / "um/x64"]
                 break
         return out
 
@@ -91,12 +105,24 @@ class Toolchain:
         return p.returncode, p.stdout[:MAX_OUTPUT].decode("utf-8", "replace")
 
 
+def installed() -> list[Path]:
+    """The toolset directories of the Visual Studio and Build Tools installations of this machine, newest first."""
+    if sys.platform != "win32":
+        return []
+    found = [d for v in ("ProgramFiles(x86)", "ProgramFiles") if v in os.environ
+             for d in Path(os.environ[v]).glob("Microsoft Visual Studio/*/*/" + TOOLSETS + "/*")]
+    return sorted(found, key=lambda d: d.name, reverse=True)
+
+
 def discover(checkout: str | Path | None, expected_sha256: str | None = None, toolset: str | Path | None = None) -> Toolchain:
-    """The toolchain of a checkout (`toolset`: its directory, when it is elsewhere), or ToolchainUnavailable. With a digest, only that compiler."""
+    """The toolchain of a checkout (`toolset`: its directory, when it is elsewhere), or ToolchainUnavailable. With a digest, only that compiler,
+    which may then also be one installed on this machine."""
     roots: list[Path] = [Path(toolset)] if toolset else []
     if checkout and not roots:
         base = Path(checkout) / CONTRIB / TOOLSETS
         roots = sorted(base.iterdir()) if base.is_dir() else []
+    if expected_sha256 and not toolset:
+        roots += installed()
     found = False
     for r in roots:
         t = Toolchain(r, None if sys.platform == "win32" else (Path(checkout) / CONTRIB / "bin/x64" if checkout else r.parents[3] / "bin/x64"))
@@ -108,4 +134,4 @@ def discover(checkout: str | Path | None, expected_sha256: str | None = None, to
     raise ToolchainUnavailable("the compiler is not the one the recipe pins" if found else "no compiler")
 
 
-__all__ = ["CompilerFailed", "Diagnostic", "Toolchain", "ToolchainUnavailable", "diagnostics", "discover"]
+__all__ = ["CompilerFailed", "Diagnostic", "Toolchain", "ToolchainUnavailable", "diagnostics", "discover", "installed"]

@@ -75,6 +75,25 @@ speed: 54.2% byte-matched (48.7%), 94.9% with source (96.7%), 70.9% of bytes wit
 in no measurement before: functions compiled for size start at 4 bytes, not 16, and a quarter of them were not found
 (36.3% byte-matched, 73.4% with source).
 
+`lab/recipes/msvc-19.44.35229-o2.json` is the compiler of Visual Studio 2022, seven years newer. A recipe's compiler is looked
+for in the upstream checkout and then among the Visual Studio and Build Tools installations of the machine, by its digest.
+
+All eleven projects built with it, measured before anything of theirs was looked at, against the same engine on
+19.16 (`001382d`), 18 min 30 s with 11 processes:
+
+| | 19.16 | 19.44 |
+|---|---:|---:|
+| studied projects, byte-matched | 57.2% of 2,486 | 49.2% of 2,489 |
+| with source | 98.2% | 89.6% |
+| bytes with source | 87.8% | 66.0% |
+| held-out projects, byte-matched | 50.7% of 839 | 48.5% of 839 |
+| with source | 88.7% | 87.4% |
+| bytes with source | 58.6% | 49.7% |
+
+What stops the studied projects' functions there and not with 19.16: 93 whose exception data is in the newer format
+(`HANDLER_NOT_UNDERSTOOD`), 33 with a scalar square root (`OPERATION_FSQRT`), and 78 that call a function whose signature is
+not known.
+
 ### Two sets of projects
 
 The five projects of the measurements below are the ones the engine is developed on: what stops their functions decides
