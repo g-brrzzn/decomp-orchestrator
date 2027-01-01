@@ -14,7 +14,7 @@ from recon.core.analysis import graph
 from recon.core.inference.signature import FLOAT, INT, CalleeOf, Convention, NotReconstructed, Signature, Slot
 from recon.core.inference import dispatch as dp
 from recon.core.inference import locals as fr
-from recon.core.inference.sites import is_variadic, outgoing
+from recon.core.inference.sites import Written, caller_set, is_variadic, outgoing, variadic_site
 from recon.core.ir import memory as mem
 from recon.core.ir import passes
 from recon.core.ir.build import drop_dead, simplify_phis, substitute
@@ -126,16 +126,14 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
             raise NotReconstructed("CALLEE_SIGNATURE_UNKNOWN" if isinstance(target, Const) else "INDIRECT_CALL")
         return s
 
-    seen: dict = {}
+    asked: list = []                             # what the sites of variadic calls are read with, made at the first
 
     def per_site(o: Op, s: Signature) -> Signature:
         """A call of a variadic function: what this call passes (`sites.variadic_site`)."""
-        if "own" not in seen:
-            from recon.core.inference.sites import caller_set
-            seen["d"] = {v: x for v, (_b, x) in fn.defining().items()}
-            seen["own"] = caller_set(fn, conv, seen["d"])
-        from recon.core.inference.sites import variadic_site
-        return variadic_site(fn, conv, o, s, seen["d"], seen["own"])
+        if not asked:
+            d = {v: x for v, (_b, x) in fn.defining().items()}
+            asked.extend((d, caller_set(fn, conv, d), Written(fn, d)))
+        return variadic_site(fn, conv, o, s, *asked)
 
     places: dict[int, int] = {}                  # an offset of the frame -> its address, made for what a call reads there
 

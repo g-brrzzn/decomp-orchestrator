@@ -248,7 +248,7 @@ class Generator:
         src = constants(switches(self.undone() if c.undo else self.fn, self._bytes), self.p.constant)
 
         # a call through a value: what its site shows (`indirect_signatures`), on the form being lowered
-        through = indirect_signatures(src, self.p.conv, tails=True)
+        through = indirect_signatures(src, self.p.conv, tails=True, returned=result)
         called = {o.args[0] for _b, o in src.ops() if o.kind == "call"}
         for b in src.blocks:                 # a jump's result is the function's own
             if b.term.kind == "tail" and b.term.args[0] in through and b.term.args[0] not in called:

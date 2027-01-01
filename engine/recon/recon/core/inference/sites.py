@@ -254,6 +254,7 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False, returned:
     for b in fn.blocks:
         for a in (a for o in (*b.ops, b.term) for a in o.args):
             uses[a] = uses.get(a, 0) + 1
+    written = Written(fn, d)
     #: used by an operation or a branch, not only met by others at a merge
     direct = {a for b in fn.blocks for o in (*b.ops, *((b.term,) if b.term.kind == "branch" else ())) if o.kind != "call" for a in o.args}
 
@@ -321,7 +322,7 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False, returned:
                 else:
                     slots.append(Slot(INT, 64))      # passed on from the caller's own entry
             if len(slots) == len(conv.slots) and o.kind == "call":
-                slots += stacked(fn, conv, o, d)
+                slots += stacked(fn, conv, o, written)
             if o.kind == "tail" and last < 0:
                 silent.append(o.args[0])             # passes on only what it was given: no reading of its own (above)
                 continue
@@ -361,57 +362,81 @@ def is_variadic(s: Signature | None) -> bool:
     return s is not None and VARIADIC in s.evidence
 
 
-def _written(fn: Fn, call: Op, d: dict) -> dict[int, Arg]:
-    """The places of the frame written on every way to `call` since the call before, each with a value written there (of
-    one width on every way). A place the function reads itself is a variable of its own: it counts only when written in
-    the call's block."""
-    def place(x: Op) -> int | None:
-        at = d.get(x.args[0]) if isinstance(x.args[0], int) else None
+class Written:
+    """For each call of a function, the places of the frame written on every way to it since the call before, each with a
+    value written there (of one width on every way). A place the function reads itself is a variable of its own: it counts
+    only when written in the call's block. Found for all the calls at once, when the first is asked about."""
+
+    def __init__(self, fn: Fn, d: dict) -> None:
+        self.fn, self.d = fn, d
+        self._at: dict[int, dict[int, Arg]] | None = None        # by the identity of the call
+
+    def before(self, call: Op) -> dict[int, Arg]:
+        if self._at is None:
+            self._at = self._find()
+        return self._at.get(id(call), {})
+
+    def _place(self, x: Op) -> int | None:
+        at = self.d.get(x.args[0]) if isinstance(x.args[0], int) else None
         return int(at.attr("off")) if isinstance(at, Op) and at.kind == "frame" else None  # type: ignore[call-overload]
 
-    def width(v: Arg) -> int:
-        return v.width if isinstance(v, Const) else fn.width(v)
-
-    def after(ops, now: dict[int, Arg]) -> dict[int, Arg]:
-        for x in ops:
-            if x.kind == "call":
-                now = {}
-            elif x.kind == "store" and (k := place(x)) is not None:
-                now[k] = x.args[1]
-        return now
-
-    preds, order = fn.preds(), graph.reverse_postorder(fn.succ, 0)
-    ends: dict[int, dict[int, Arg]] = {}          # a block not yet reached takes nothing away
-
-    def start(b: int) -> dict[int, Arg]:
-        known = [ends[p] for p in sorted(preds[b]) if p in ends]
-        if b == 0 or not known:
+    def _after(self, x: Op, now: dict[int, Arg]) -> dict[int, Arg]:
+        if x.kind == "call":
             return {}
-        return {k: v for k, v in known[0].items() if all(k in x and width(x[k]) == width(v) for x in known[1:])}
+        k = self._place(x) if x.kind == "store" else None
+        return now if k is None else {**now, k: x.args[1]}
 
-    changed = True
-    while changed:
-        changed = False
+    def _find(self) -> dict[int, dict[int, Arg]]:
+        fn = self.fn
+        preds, order = fn.preds(), graph.reverse_postorder(fn.succ, 0)
+        ends: dict[int, dict[int, Arg]] = {}      # a block not yet reached takes nothing away
+
+        def width(v: Arg) -> int:
+            return v.width if isinstance(v, Const) else fn.width(v)
+
+        def start(b: int) -> dict[int, Arg]:
+            known = [ends[p] for p in sorted(preds[b]) if p in ends]
+            if b == 0 or not known:
+                return {}
+            return {k: v for k, v in known[0].items() if all(k in x and width(x[k]) == width(v) for x in known[1:])}
+
+        # a block matters by its last call and the writes of the frame after it
+        tail: dict[int, tuple[bool, dict[int, Arg]]] = {}
         for b in order:
-            end = after(fn.blocks[b].ops, start(b))
-            if b not in ends or ends[b].keys() != end.keys():
-                ends[b], changed = end, True
-    read = {place(x) for b in fn.blocks for x in b.ops if x.kind == "load"}
-    block, i = next((b, i) for b in fn.blocks for i, x in enumerate(b.ops) if x is call)
-    here = after(block.ops[:i], {})
-    return {k: v for k, v in after(block.ops[:i], start(block.id)).items() if k in here or k not in read}
+            now: dict[int, Arg] = {}
+            for x in fn.blocks[b].ops:
+                now = self._after(x, now)
+            tail[b] = any(x.kind == "call" for x in fn.blocks[b].ops), now
+        changed = True
+        while changed:
+            changed = False
+            for b in order:
+                calls, last = tail[b]
+                end = last if calls else {**start(b), **last}
+                if b not in ends or ends[b].keys() != end.keys():
+                    ends[b], changed = end, True
+        read = {self._place(x) for b in fn.blocks for x in b.ops if x.kind == "load"}
+        out: dict[int, dict[int, Arg]] = {}
+        for b in order:
+            now, here = start(b), {}
+            for x in fn.blocks[b].ops:
+                if x.kind == "call":
+                    out[id(x)] = {k: v for k, v in now.items() if k in here or k not in read}
+                now, here = self._after(x, now), self._after(x, here)
+        return out
 
 
-def stacked(fn: Fn, conv: Convention, o: Op, d: dict) -> list[Slot]:
+def stacked(fn: Fn, conv: Convention, o: Op, written: Written) -> list[Slot]:
     """What a call whose signature its site alone shows passes on the stack: the run of argument words from the first past
     the registers that is written on every way to the call since the call before it. (A write no call is found to read is
     refused where the frame is read, `locals.settle`: a call is never written short.)"""
     sp = o.attr("sp")
     if not isinstance(sp, int):
         return []
-    written = _written(fn, o, d)
+    d = written.d                                # what defines each value
+    places = written.before(o)
     out: list[Slot] = []
-    while (v := written.get(outgoing(conv, sp, len(conv.slots) + len(out)))) is not None:
+    while (v := places.get(outgoing(conv, sp, len(conv.slots) + len(out)))) is not None:
         w = v.width if isinstance(v, Const) else fn.width(v)
         x = d.get(v) if isinstance(v, int) else None
         while isinstance(x, Op) and x.kind == "trunc" and isinstance(x.args[0], int):
@@ -423,7 +448,7 @@ def stacked(fn: Fn, conv: Convention, o: Op, d: dict) -> list[Slot]:
     return out
 
 
-def variadic_site(fn: Fn, conv: Convention, o: Op, s: Signature, d: dict, own: Callable[[Arg, str], bool]) -> Signature:
+def variadic_site(fn: Fn, conv: Convention, o: Op, s: Signature, d: dict, own: Callable[[Arg, str], bool], written: Written) -> Signature:
     """What one call of a variadic function passes: its fixed parameters, then each later argument location the caller sets
     with a value of its own, up to the last. The convention passes every variadic argument in its integer location (a
     floating one in both), so an argument is where the integer location is set; it is floating where the floating location
@@ -449,8 +474,8 @@ def variadic_site(fn: Fn, conv: Convention, o: Op, s: Signature, d: dict, own: C
         else:
             slots.append(_int_slot(computed_width(fn, d, v)))
     if len(slots) == len(conv.slots):
-        slots += stacked(fn, conv, o, d)
+        slots += stacked(fn, conv, o, written)
     return Signature(tuple(slots), s.result, (*s.evidence, ("variadic", "SITE")))
 
-__all__ = ["VARIADIC", "outgoing", "stacked", "call_sites", "caller_set", "computed_width", "direct_callees", "held_target", "indirect_signatures", "is_variadic",
+__all__ = ["VARIADIC", "Written", "outgoing", "stacked", "call_sites", "caller_set", "computed_width", "direct_callees", "held_target", "indirect_signatures", "is_variadic",
            "really_used", "variadic_site"]

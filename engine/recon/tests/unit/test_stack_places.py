@@ -63,6 +63,21 @@ def test_a_word_past_the_written_arguments_may_still_be_one():
     assert not fr._may_pass(call, -64 + 40, CALLING, {(7,): {-64 + 40}})
 
 
+def test_a_write_of_sixteen_bytes_writes_both_its_words():
+    """The fifth and sixth words written at once, the seventh alone: none of them is missing, so the seventh may be passed."""
+    from recon.core.inference import locals as fr
+
+    f = Asm(0x3000)(T.sub_rsp(72))(I.create_reg_reg(C.ADDPS_XMM_XMMM128, R.XMM0, R.XMM1))
+    f(I.create_mem_reg(C.MOVUPS_XMMM128_XMM, mem(R.RSP, 32), R.XMM0))(_const(48, 9))
+    f.branch(C.CALL_REL32_64, 0x6000)
+    f(T.add_rsp(72))(T.ret())
+    fn = program(_four(), f, kept=False).normal(BASE + 0x3000)
+    (call,) = [o for _b, o in fn.ops() if o.kind == "call"]
+    sp = call.attr("sp")
+    written = fr._written_for_calls(fn, fr._Frame(fn), 8)
+    assert written[call.at] >= {sp + 32, sp + 40, sp + 48}, (sp, written)
+
+
 def test_an_arguments_place_put_to_another_use_starts_as_the_argument():
     """f(p, b, c, d, e): *p = e, then the place of e holds four bytes, set one at a time and read as one."""
     f = Asm(0x3000)(T.load(R.RAX, mem(R.RSP, 40)))(T.store(mem(R.RCX), R.RAX))
@@ -86,14 +101,15 @@ def test_two_calls_are_each_passed_their_own_fifth_argument():
     assert ", 5)" in text and ", 6)" in text, text
 
 
-def test_a_fifth_argument_written_before_a_branch_is_passed():
-    f = Asm(0x3000)(T.sub_rsp(56))(_const(32, 9))(T.mov_rr(R.RAX, R.RCX))(T.cmp32(R.EDX, 0))
+@pytest.mark.parametrize("fifth,says", [(_const(32, 9), ", 9)"), (T.store(mem(R.RSP, 32), R.R8), ", arg3)")])
+def test_a_fifth_argument_written_before_a_branch_is_passed(fifth, says):
+    f = Asm(0x3000)(T.sub_rsp(56))(fifth)(T.mov_rr(R.RAX, R.RCX))(T.cmp32(R.EDX, 0))
     f.branch(C.JE_REL32_64, "join")
     f(T.store(mem(R.RAX, 8), R.RDX)).label("join")
     for reg, v in ((R.RCX, 1), (R.RDX, 2), (R.R8, 3), (R.R9, 4)):
         f(T.mov_ri(reg, v))
     f(I.create_mem(C.CALL_RM64, mem(R.RAX)))(T.mov_ri(R.RAX, 0))(T.add_rsp(56))(T.ret())
-    assert ", 9)" in _made(program(f, kept=False), 0x3000)
+    assert says in _made(program(f, kept=False), 0x3000)
 
 
 def test_an_object_stops_below_the_slot_of_a_saved_register():

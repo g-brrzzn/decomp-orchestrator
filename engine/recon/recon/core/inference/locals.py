@@ -279,7 +279,7 @@ def settle(fn: Fn, conv: Convention, abi, stack: tuple[Slot, ...]) -> Fn:
         if not any(start <= lo < end for start, end in objects.items()):
             spans.append((lo, hi))
     first = abi.word + abi.home
-    written = _written_for_calls(fn, f)          # before any place is a value and its writes are gone
+    written = _written_for_calls(fn, f, abi.word)          # before any place is a value and its writes are gone
     cells = mem.intervals(spans)
     for lo, hi in cells:
         got = _promoted(fn, f, Cell(lo, hi), conv, abi, stack, written)
@@ -376,8 +376,9 @@ def _promoted(fn: Fn, f: _Frame, c: Cell, conv: Convention, abi, stack: tuple[Sl
     return None if unset else out
 
 
-def _written_for_calls(fn: Fn, f: _Frame) -> dict[tuple[int, ...], set[int]]:
-    """For each call, by its place in the code: the places of the frame written on some way to it since the call before."""
+def _written_for_calls(fn: Fn, f: _Frame, word: int) -> dict[tuple[int, ...], set[int]]:
+    """For each call, by its place in the code: the places of the frame written on some way to it since the call before. A
+    write of several words writes each of them."""
     ends: dict[int, set[int]] = {b: set() for b in range(len(fn.blocks))}
     preds, order = fn.preds(), graph.reverse_postorder(fn.succ, 0)
     out: dict[tuple[int, ...], set[int]] = {}
@@ -391,7 +392,8 @@ def _written_for_calls(fn: Fn, f: _Frame) -> dict[tuple[int, ...], set[int]]:
                     out.setdefault(o.at, set()).update(now)
                     now = set()
                 elif o.kind == "store" and o.args[0] in f.off:
-                    now.add(f.off[o.args[0]])  # type: ignore[index]
+                    lo = f.off[o.args[0]]  # type: ignore[index]
+                    now.update(range(lo, lo + fn.width(o.args[1]) // 8, word))
             if now != ends[b]:
                 ends[b], changed = now, True
     return out

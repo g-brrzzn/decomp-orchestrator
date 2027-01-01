@@ -17,7 +17,7 @@ from recon.core.analysis.dataflow import Abi
 from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference.signature import INT, Convention, NotReconstructed, Signature, Slot
-from recon.core.inference.sites import VARIADIC, call_sites, direct_callees, indirect_signatures, is_variadic, outgoing, stacked
+from recon.core.inference.sites import VARIADIC, Written, call_sites, direct_callees, indirect_signatures, is_variadic, outgoing, stacked
 from recon.core.ir.model import Arg, Const, Fn, Op, Phi
 from recon.core.knowledge import MISSING, wait_for
 
@@ -124,9 +124,10 @@ class Reading:
             read = {d[o.args[0]].attr("off") for _b, o in self.fn.ops()  # type: ignore[union-attr]
                     if o.kind == "load" and isinstance(o.args[0], int) and isinstance(d.get(o.args[0]), Op) and d[o.args[0]].kind == "frame"}
             self._more = {}
+            written = Written(self.fn, d)
             for _b, o in self.fn.ops():
                 if o.kind == "call" and isinstance(o.args[0], Const):
-                    slots = stacked(self.fn, conv, o, d)
+                    slots = stacked(self.fn, conv, o, written)
                     first = outgoing(conv, int(o.attr("sp")), len(conv.slots)) if isinstance(o.attr("sp"), int) else 0  # type: ignore[call-overload]
                     n = next((k for k in range(len(slots)) if first + 8 * k in read), len(slots))
                     old = self._more.get(o.args[0].value)
