@@ -12,6 +12,7 @@ from irlab import analysed, to_ir  # noqa: E402
 from recon.adapters.x64_msvc.abi import CALLING  # noqa: E402
 from recon.core.inference import dispatch as dp  # noqa: E402
 from recon.core.ir import passes  # noqa: E402
+from recon.core.ir.model import Const, Term  # noqa: E402
 
 
 def rip(address):
@@ -89,6 +90,22 @@ def test_an_index_its_arithmetic_bounds_needs_no_guard(shift):
     table(a, names)
     assert [d.bound for d in analysed(a).switches.values()] == [3]
     assert [i for i, _b in index_of(a)] == [0, 1, 2, 3]
+
+
+def test_what_a_guard_says_of_the_index_of_the_time_before_is_not_said_of_the_next():
+    """x is merged round a loop; the way back tests the x it had and passes on x + 1, which may be one more."""
+    from recon.core.ir.model import Block, Fn, Op, Phi
+
+    start, x, more, was, first, wide, by4, place, to = range(9)
+    entry = Block(0, 0, (), (Op("ult", (first,), (start, Const(1, 32))),), Term("branch", (first,), (1, 3)))
+    table = BASE + 0x5000                     # four entries of 4 bytes: where each index goes
+    ops = (Op("zext", (wide,), (x,)), Op("shl", (by4,), (wide, Const(2, 8))), Op("add", (place,), (by4, Const(table, 64))), Op("load", (to,), (place,)))
+    cases = (("cases", ((0x50, 2), (0x51, 2), (0x52, 2), (0x53, 3))),)
+    head = Block(1, 1, (Phi(x, ((0, start), (2, more))),), ops, Term("switch", (to,), (2, 3), cases))
+    back = Block(2, 2, (), (Op("add", (more,), (x, Const(1, 32))), Op("ult", (was,), (x, Const(3, 32)))), Term("branch", (was,), (1, 3)))
+    fn = Fn(0, (("a0", start),), (), {0: 32, 1: 32, 2: 32, 3: 1, 4: 1, 5: 64, 6: 64, 7: 64, 8: 32}, (entry, head, back, Block(3, 3, (), (), Term("return"))), (), ())
+    (t,) = [b.term for b in dp.switches(fn, lambda at, w: 0x50 + (at - table) // 4).blocks if b.term.kind == "switch"]
+    assert [i for i, _b in t.attr("cases")] == [0, 1, 2, 3]
 
 
 def test_an_index_nothing_bounds_stays_unresolved():

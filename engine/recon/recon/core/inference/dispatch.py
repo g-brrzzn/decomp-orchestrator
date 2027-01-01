@@ -129,11 +129,11 @@ def _one_constant(fn: Fn) -> dict[int, Arg]:
     while changed:
         changed = False
         for v, p in phis.items():
+            if len(seen[v]) > 1:
+                continue                     # two already say it is not one
             got = set(seen[v])
             for _k, a in p.args:
                 got |= seen[a] if a in seen else {a if isinstance(a, Const) else None}
-            if len(got) > 2:
-                got = set(list(got)[:2])     # two already say it is not one
             if got != seen[v]:
                 seen[v], changed = got, True
     return {v: next(iter(s)) for v, s in seen.items() if len(s) == 1 and None not in s}
@@ -241,10 +241,10 @@ def _cases(fn: Fn, d: dict, x: int, to: Arg, goes: dict, ways, constant) -> tupl
             return i <= most
         got = False
         for arg, c, taken in ways or ():
+            # of a merged index, only what is passed in is known: the index itself is, in the test, that of the time before
             known = _undone(fn, d, x if arg is None else arg, i)
             if known is None:
                 continue                     # this way never brings that index
-            known[x] = i
             v = _value(fn, d, c, known, constant, True)
             if v is None:
                 return None
