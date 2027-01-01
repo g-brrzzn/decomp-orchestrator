@@ -214,12 +214,25 @@ class Label:
 
 
 @dataclass(frozen=True, slots=True)
+class Try:
+    """`try { body } catch (...) { handler }`: what the questions of a checked tree are written as (`catching.py`)."""
+
+    body: tuple["Stmt", ...]
+    handler: tuple["Stmt", ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Throw:
+    """`throw;`, the end of a handler."""
+
+
+@dataclass(frozen=True, slots=True)
 class Declare:
     var: Local
     value: Expr | None
 
 
-Stmt = Union[Assign, Do, If, Loop, Switch, Halt, Return, Break, Continue, Goto, Label, Declare]
+Stmt = Union[Assign, Do, If, Loop, Switch, Halt, Return, Break, Continue, Goto, Label, Declare, "Try", "Throw"]
 
 
 @dataclass(frozen=True)
@@ -283,9 +296,9 @@ def rebuild(x, f):
 
 
 EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, CallThrough, Choose)
-STMTS = (Assign, Do, If, Loop, Switch, Arm, Halt, Return, Break, Continue, Goto, Label, Declare)
+STMTS = (Assign, Do, If, Loop, Switch, Arm, Halt, Return, Break, Continue, Goto, Label, Declare, Try, Throw)
 NODES = EXPRS + STMTS
 KINDS = frozenset(NODES)
 
 __all__ = ["AddressOf", "Arm", "Assign", "Binary", "Bits", "Body", "Break", "Call", "CallThrough", "Cast", "Choose", "Continue", "Declare", "Do", "EXPRS", "Expr", "Field", "Global", "Goto", "Halt", "If", "Index", "Inside",
-           "Label", "Local", "Loop", "NODES", "Num", "Object", "Return", "STMTS", "Stmt", "Switch", "Unary", "data", "parts", "rebuild", "walk"]
+           "Label", "Local", "Loop", "NODES", "Num", "Object", "Return", "STMTS", "Stmt", "Switch", "Throw", "Try", "Unary", "data", "parts", "rebuild", "walk"]

@@ -14,7 +14,7 @@ from recon.core.evaluate import UNDEF, Trapped, UndefinedControl, apply
 from recon.core.inference import shapes as ty
 from recon.core.inference.shapes import Convention, Signature, outgoing
 from recon.core.ir import interp
-from recon.core.ir.model import Fn
+from recon.core.ir.model import QUESTIONS, Fn
 from recon.core.structuring import ast as A
 
 M64 = (1 << 64) - 1
@@ -376,8 +376,13 @@ class World:
             a = HEAP + (_mix(self.seed, 5, self.calls, k) & (SPAN // 4 - 1)) * 4
             for j in range(4):
                 self.memory[a + j] = self.written[a + j] = _mix(self.seed, 6, self.calls, k) >> 8 * j & 0x0F
-        return self.scalar(9, self.calls)
+        got = self.scalar(9, self.calls)
+        return int(got % RARE == 0) if target in QUESTIONS else got
 
+
+#: an exception arrives at one question in this many: a function asks before each call its try block covers, and most runs
+#: must get past them all
+RARE = 8
 
 #: the callees whose result the source returns as a truth value return 0 or 1
 TRUTH = "callee-returns-truth"

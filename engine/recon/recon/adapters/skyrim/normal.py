@@ -5,15 +5,18 @@ module, not the pack, is what the store files normal forms under (`recon.core.kn
 from __future__ import annotations
 
 import bisect
+from dataclasses import replace
 
 from recon.adapters.skyrim.image import PinnedImage
+from recon.adapters.x64_msvc import eh
 from recon.adapters.x64_msvc import program as pg
 from recon.adapters.x64_msvc import unwind as uw
 from recon.adapters.x64_msvc.abi import CALLING
 from recon.adapters.x64_msvc.leaf import leaf_extent
 from recon.core.inference.signature import NotReconstructed
 from recon.core.ir import passes, validate
-from recon.core.ir.model import Fn
+from recon.core.ir.build import drop_dead
+from recon.core.ir.model import Const, Fn, Op
 
 SCN_MEM_EXECUTE = 0x2000_0000
 
@@ -39,10 +42,59 @@ def normal_form(image: PinnedImage, validated: frozenset[str] | None, rva: int, 
     a = pg.analyse(image.read(rva, n), rva, image.image_base, validated, entries, kept, probe)
     if isinstance(a, pg.Refusal):
         raise NotReconstructed(a.code)
-    fn = pg.to_ir(a, image.image_base, entries, image.read, image.imported_through)
+    fn = pg.to_ir(a, image.image_base, entries, image.read, image.imported_through, lambda at: rethrower(image, validated, at, kept, probe))
     if isinstance(fn, pg.Refusal):
         raise NotReconstructed(fn.detail.upper().replace("-", "_"))
     return validate.require(validate.admit(passes.normalise(fn, CALLING), CALLING))
+
+
+def rethrower(image: PinnedImage, validated: frozenset[str] | None, rva: int, kept=None, probe=None) -> Fn | None:
+    """The code of the catch handler at `rva`, without the rethrow (`throw;`, a call of `_CxxThrowException` with nothing)
+    that every way through it ends with; None when one does not, or its code is not understood."""
+    own = [(b, e, replace(uw.read_unwind(image.read, u), handler=None, handler_data=None)) for b, e, u in image.runtime_functions() if b == rva]
+    if len(own) != 1:
+        return None
+    a = pg.analyse(image.read(rva, own[0][1] - rva), rva, image.image_base, validated, own, kept, probe)
+    fn = a if isinstance(a, pg.Refusal) else pg.to_ir(a, image.image_base, own)
+    if isinstance(fn, pg.Refusal):
+        return None
+    fn = passes.drop_tokens(passes.normalise(fn, CALLING))
+    blocks = []
+    for b in fn.blocks:
+        if not b.term.targets:
+            ops = b.ops[:-1] if b.ops and b.ops[-1].kind == "trap" else b.ops      # an `int3` may follow the call
+            o = ops[-1] if ops else None
+            if b.term.kind != "unreachable" or o is None or o.kind != "call" or not isinstance(o.args[0], Const) or o.defs:
+                return None
+            thrown = dict(zip(o.attr("args"), o.args[1:]))  # type: ignore[call-overload]
+            if image.imported_through(o.args[0].value - image.image_base) != "_CxxThrowException" or any(thrown[n] != Const(0, 64) for n in ("rcx", "rdx")):
+                return None
+            b = replace(b, ops=(*ops[:-1], Op("trap", (), (Const(1, 1),), (("why", "breakpoint"),), (), o.at)))      # the function ends here
+        blocks.append(b)
+    return drop_dead(replace(fn, blocks=tuple(blocks), regions=()), "dead")
+
+
+def quiet_callees(image: PinnedImage, rva: int) -> frozenset[int]:
+    """The functions (RVAs) the catch handlers of the function at `rva` call that its exception data shows cannot throw: the
+    compiler gives a handler's code a state from its first call that may, and none to the calls before it."""
+    from recon.adapters.x64_msvc.decode import _iced
+    ic = _iced()
+    at = {b: (e, u) for b, e, u in image.runtime_functions()}
+    if rva not in at:
+        return frozenset()
+    try:
+        info = uw.read_unwind(image.read, at[rva][1])
+        f = eh.read_funcinfo(image.read, info)
+    except (ValueError, eh.EhError):
+        return frozenset()
+    out = set()
+    for t in f.tries:
+        end = at.get(t.handler, (t.handler, 0))[0]
+        throws = min((a for a, _s in f.ip if t.handler <= a < end), default=end)
+        for i in ic.Decoder(64, image.read(t.handler, end - t.handler), ip=t.handler):
+            if i.next_ip <= throws and i.mnemonic == ic.Mnemonic.CALL and i.op0_kind == ic.OpKind.NEAR_BRANCH64:
+                out.add(i.near_branch_target)
+    return frozenset(out)
 
 
 def leaf_size(image: PinnedImage, size: dict[int, int], starts: list[int], rva: int, depth: int = 4) -> int | None:
@@ -68,4 +120,4 @@ def leaf_size(image: PinnedImage, size: dict[int, int], starts: list[int], rva: 
     return leaf_extent(image.read(rva, hi - rva), rva, image.image_base, is_start)[0]
 
 
-__all__ = ["leaf_size", "normal_form"]
+__all__ = ["leaf_size", "normal_form", "quiet_callees", "rethrower"]

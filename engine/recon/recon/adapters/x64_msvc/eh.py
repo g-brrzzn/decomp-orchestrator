@@ -11,11 +11,14 @@ from __future__ import annotations
 import struct
 from bisect import bisect_right
 from dataclasses import dataclass
+from typing import Callable
 
 from recon.adapters.x64_msvc.unwind import FUNCINFO_MAGIC, Reader, UnwindInfo
-from recon.core.ir.build import Unwinding
+from recon.core.ir.build import Catch, Unwinding
+from recon.core.ir.model import Fn
 
 EHS, NOEXCEPT = 1, 4
+FRAME_AT = "rdx"                              # where a handler is given the establisher frame
 MAX_STATES = 4096
 
 NOT_UNDERSTOOD = "handler-not-understood"
@@ -23,10 +26,20 @@ MALFORMED = "exception-data-malformed"
 
 
 @dataclass(frozen=True)
+class Try:
+    """A try block: the states it covers, and its first handler."""
+
+    low: int
+    high: int
+    handler: int                              # RVA
+    everything: bool                          # the handler is the only one and is `catch (...)`
+
+
+@dataclass(frozen=True)
 class FuncInfo:
     states: tuple[tuple[int, int], ...]       # (the state after its action, RVA of the action or 0)
     ip: tuple[tuple[int, int], ...]           # (RVA from which, state)
-    tries: tuple[tuple[int, int], ...]        # (the lowest state of a try block, RVA of its first handler)
+    tries: tuple["Try", ...]
     unwind_help: int                          # offset from the establisher frame
     specification: int
     flags: int
@@ -68,17 +81,18 @@ def read_funcinfo(read: Reader, info: UnwindInfo) -> FuncInfo:
     return FuncInfo(states, ip, tries, help_, spec, flags)
 
 
-def _try_block(read: Reader, at: int, states: int) -> tuple[int, int]:
-    """A TryBlockMapEntry: its lowest state and where the first of its handlers starts."""
+def _try_block(read: Reader, at: int, states: int) -> Try:
     low, high, catch_high, n, handlers = struct.unpack("<iiiiI", read(at, 20))
     if not 0 <= low <= high < catch_high < states or not 0 < n <= MAX_STATES:
         raise EhError(MALFORMED)
-    (handler,) = struct.unpack("<I", read(handlers + 12, 4))     # HandlerType: adjectives, type, catch object, handler, frame
-    return low, handler
+    _adjectives, kind, held, handler = struct.unpack("<IIiI", read(handlers, 16))     # HandlerType
+    return Try(low, high, handler, n == 1 and kind == 0 and held == 0)
 
 
-def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int, ends: list[int]) -> Unwinding | None:
-    """The unwinding of a function, None when it has no handler. `ends`: where each of its calls returns to."""
+def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int, calls: list[tuple[int, int]],
+              rethrower: Callable[[int], Fn | None] = lambda at: None) -> Unwinding | None:
+    """The unwinding of a function, None when it has no handler. `calls`: where each of its calls is and returns to.
+    `rethrower(rva)`: the code of the handler there when it cleans up and throws again, else None."""
     with_handler = [(b, i) for b, _e, i in entries if i.handler is not None]
     if not with_handler:
         return None
@@ -97,19 +111,25 @@ def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int
     sets = [c.offset for c in steps if c.sets_frame]
     depth = sum(c.alloc for c in steps if not sets or c.offset <= sets[0])
     states = list(f.states)
-    for low, handler in f.tries:             # an exception in the block runs the handler, which reads the frame
-        to, action = states[low]
-        states[low] = (to, action or handler)
+    for t in f.tries:                        # an exception in the block runs the handler, which reads the frame
+        to, action = states[t.low]
+        states[t.low] = (to, action or t.handler)
     # the compiler leaves no call in a try block none of whose calls may throw, and still keeps in the frame what its handler
     # would read: every call of a function that catches is taken to reach one
     def found(state: int) -> int:
         k = state
         while k >= 0 and not states[k][1]:
             k = states[k][0]
-        return f.tries[0][0] if k < 0 and f.tries else state
+        return f.tries[0].low if k < 0 and f.tries else state
 
-    at = tuple(sorted((r, found(f.state_at(r))) for r in ends))
-    return Unwinding(tuple(states), at, f.unwind_help - depth, bool(f.flags & NOEXCEPT), bool(f.tries))
+    at = tuple(sorted((r, found(f.state_at(r))) for _c, r in calls))
+    catch = None
+    if len(f.tries) == 1 and f.tries[0].everything and not any(action for _to, action in f.states):
+        t = f.tries[0]
+        code = rethrower(t.handler)
+        if code is not None:
+            catch = Catch(code, FRAME_AT, -depth, frozenset(c for c, r in calls if t.low <= f.state_at(r) <= t.high))
+    return Unwinding(tuple(states), at, f.unwind_help - depth, bool(f.flags & NOEXCEPT), bool(f.tries), catch)
 
 
 #: the runtime's handler for structured exceptions, which walks a scope table (D-072)

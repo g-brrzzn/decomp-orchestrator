@@ -7,7 +7,7 @@ on larger ones; the rules `simplify` applies are proved one by one.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from recon.core.analysis import graph
@@ -31,7 +31,6 @@ class Pass:
 
 
 def _with(fn: Fn, **kw) -> Fn:
-    from dataclasses import replace
     return replace(fn, **kw)
 
 
@@ -308,15 +307,40 @@ def promote(fn: Fn, abi: Abi) -> Fn:
     for why in ("save", "restore", "folded"):
         fn = record(fn, {a for a, w in gone.items() if w == why}, why, slots if why == "save" else None)
     regions = [r for r in fn.regions if r.name not in dead_regions]
-    return drop_dead(simplify_phis(thread_with(_drop_tokens(fn), regions, abi, fn.assumptions)), "dead")
+    return drop_dead(simplify_phis(thread_with(drop_tokens(fn), regions, abi, fn.assumptions)), "dead")
 
 
-def _drop_tokens(fn: Fn) -> Fn:
+def drop_tokens(fn: Fn) -> Fn:
     """Without memory operands; `thread_with` makes them anew."""
     types = {v: t for v, t in fn.types.items() if not isinstance(t, str)}
     blocks = tuple(Block(b.id, b.start, tuple(p for p in b.phis if p.region is None), tuple(Op(o.kind, o.defs, o.args, o.attrs, (), o.at) for o in b.ops),
                          Term(b.term.kind, b.term.args, b.term.targets, b.term.attrs, (), b.term.at)) for b in fn.blocks)
     return _with(fn, blocks=blocks, types=types, tokens=())
+
+
+def byte_pair(o: Op) -> bool:
+    """Whether the operation stores a constant two bytes wide."""
+    return o.kind == "store" and isinstance(o.args[1], Const) and o.args[1].width == 16 and not o.attr("atomic")
+
+
+def split_pairs(fn: Fn, abi: Abi) -> Fn:
+    """Each store of a two-byte constant as one of each byte. The compiler makes one store of two constants put in
+    neighbouring bytes (two flags cleared together), and writes a two-byte constant of the source another way."""
+    types = dict(fn.types)
+    blocks = []
+    for b in fn.blocks:
+        ops: list[Op] = []
+        for o in b.ops:
+            if not byte_pair(o):
+                ops.append(o)
+                continue
+            at, c = o.args
+            second = max(types) + 1
+            types[second] = fn.width(at)
+            ops += [replace(o, args=(at, Const(c.value & 0xFF, 8))), Op("add", (second,), (at, Const(1, fn.width(at))), (), (), o.at),  # type: ignore[union-attr]
+                    replace(o, args=(second, Const(c.value >> 8, 8)))]  # type: ignore[union-attr]
+        blocks.append(replace(b, ops=tuple(ops)))
+    return thread_with(drop_tokens(_with(fn, blocks=tuple(blocks), types=types)), list(fn.regions), abi, fn.assumptions)
 
 
 def dead_stores(fn: Fn, abi: Abi) -> Fn:
@@ -348,7 +372,7 @@ def dead_stores(fn: Fn, abi: Abi) -> Fn:
     for why in ("save", "dead"):
         fn = record(fn, {a for a, w in gone.items() if w == why}, why, slots if why == "save" else None)
     regions = [r for r in fn.regions if r.name not in dead]
-    return drop_dead(simplify_phis(thread_with(_drop_tokens(fn), regions, abi, fn.assumptions)), "dead")
+    return drop_dead(simplify_phis(thread_with(drop_tokens(fn), regions, abi, fn.assumptions)), "dead")
 
 
 def forward(fn: Fn, _abi: Abi) -> Fn:
@@ -480,4 +504,4 @@ def normalise(fn: Fn, abi: Abi, check: bool = True) -> Fn:
     return fn
 
 
-__all__ = ["NORMAL", "OPS", "PASSES", "Pass", "apply", "normalise"]
+__all__ = ["NORMAL", "OPS", "PASSES", "Pass", "apply", "byte_pair", "drop_tokens", "normalise", "split_pairs"]

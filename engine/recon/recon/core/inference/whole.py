@@ -18,7 +18,7 @@ from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference.signature import INT, Convention, NotReconstructed, Signature, Slot
 from recon.core.inference.sites import VARIADIC, Written, call_sites, direct_callees, indirect_signatures, is_variadic, outgoing, stacked
-from recon.core.ir.model import Arg, Const, Fn, Op, Phi
+from recon.core.ir.model import QUESTIONS, Arg, Const, Fn, Op, Phi
 from recon.core.knowledge import MISSING, wait_for
 
 
@@ -175,6 +175,10 @@ class Reading:
         return bool(more or fewer)
 
 
+#: what the question whether an exception arrives takes and answers (`ir/catching.py`); no name the source can call
+ASKED = ("", Signature((), Slot(INT, 8), (("declared", "catch"),)))
+
+
 class Program:
     """The functions of an image, by absolute address, as far as they have been needed.
 
@@ -192,16 +196,18 @@ class Program:
     def __init__(self, normal: Callable[[int], Fn], conv: Convention, abi: Abi, base: int, image: Callable[[int, int], "bytes | None"],
                  constant: Callable[[int, int], "int | None"], declared: Callable[[int], "tuple[str, Signature] | None"] = lambda at: None,
                  store=None, key: Callable[[int], "str | None"] = lambda at: None, universe: Callable[[], Iterable[int]] | None = None,
-                 slot: Callable[[int], "Signature | None"] = lambda at: None) -> None:
+                 slot: Callable[[int], "Signature | None"] = lambda at: None, quiet: Callable[[int], frozenset[int]] = lambda at: frozenset()) -> None:
         """`normal(address)`: the admitted normal form, or NotReconstructed. `constant`: the bits of read-only memory, or None.
         `declared(address)`: the name and signature a declaration gives the function there (the highest-ranked evidence), or None.
         `key(address)`: a digest of everything the normal form there depends on, or None when it is not to be kept.
         `universe()`: every function of the program, for the index of callers.
         `slot(address)`: the signature a declaration gives the function whose address the memory at `address` holds (an
-        imported function, through its slot of the import address table), or None."""
+        imported function, through its slot of the import address table), or None.
+        `quiet(address)`: the functions the one there calls that its exception data shows cannot throw."""
+        self.quiet = quiet
         self._normal = normal
         self._slot = slot
-        self._declared = declared
+        self._declared = lambda at: ASKED if at in QUESTIONS else declared(at)
         self._store, self._key, self._universe = store, key, universe
         self.conv, self.abi, self.base, self.image, self.constant = conv, abi, base, image, constant
         self._fns: OrderedDict[int, Fn | NotReconstructed] = OrderedDict()

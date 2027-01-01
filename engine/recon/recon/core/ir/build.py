@@ -16,12 +16,23 @@ from recon.core.analysis import graph
 from recon.core.analysis.dataflow import Abi, Flow, kept_by
 from recon.core.analysis.frame import Frame
 from recon.core.ir import memory as mm
+from recon.core.ir.catching import Uncatchable, splice
 from recon.core.ir.model import EFFECTS, FRAME, FRAME_REGION, OTHER, Arg, Block, Const, Fn, Mem, Observation, Op, Phi, Region, Term
 
 #: the part of memory a callee or the caller's caller owns, by name of the assumption a result rests on
 ARRIVAL = "stack-pointer-aligned-on-entry"
 #: rounding to nearest, subnormals kept, exceptions masked (see softfloat)
 FLOATING = "floating-point-control-is-default"
+
+
+@dataclass(frozen=True)
+class Catch:
+    """The one handler of a function that catches everything and throws it again when it has cleaned up."""
+
+    code: Fn                               # without memory tokens; every exit of it is the rethrow
+    frame_at: str                          # the location in which it is given the function's frame
+    base: int                              # the offset, in the function's frame, of what it is given
+    calls: frozenset[int]                  # the calls its try block covers
 
 
 @dataclass(frozen=True)
@@ -33,6 +44,7 @@ class Unwinding:
     help: int | None                       # the runtime's own place in the frame
     noexcept: bool = False
     catches: bool = False                  # some are caught: the action of their state is the first handler's
+    handler: Catch | None = None           # the handler, when it is one that cleans up and throws again
 
 
 #: the function catches exceptions, and its IR is only what it does when none arrives: enough to read how it is called
@@ -273,7 +285,16 @@ class _Builder:
         fn = self.finish()
         if self.eh is not None:
             fn = replace(fn, unwind=self.eh.states, noexcept=self.eh.noexcept)
-            if self.eh.catches:
+            caught = None
+            if self.eh.handler is not None:
+                h = self.eh.handler
+                try:
+                    caught = splice(fn, h.code, h.frame_at, h.base, h.calls, self.abi, self.widths)
+                except Uncatchable:
+                    pass
+            if caught is not None:               # the handler is in the graph: no call has it left to run
+                fn = replace(caught, unwind=tuple((to, 0) for to, _a in self.eh.states))
+            elif self.eh.catches:
                 if not any(b.term.kind in ("return", "tail") for b in fn.blocks):
                     raise BuildRefusal("catch-blocks-not-represented")      # it returns, if it does, after a handler
                 fn = replace(fn, assumptions=tuple(sorted({*fn.assumptions, UNCAUGHT})))
@@ -648,4 +669,4 @@ def build(g: cf.Cfg, flow: Flow, frame: Frame | None, abi: Abi, widths: dict[str
     return b.go()
 
 
-__all__ = ["ARRIVAL", "BuildRefusal", "OTHER", "UNCAUGHT", "Unwinding", "build", "cleans", "settle_memory", "simplify_phis", "substitute", "thread_with"]
+__all__ = ["ARRIVAL", "BuildRefusal", "Catch", "OTHER", "UNCAUGHT", "Unwinding", "build", "cleans", "settle_memory", "simplify_phis", "substitute", "thread_with"]

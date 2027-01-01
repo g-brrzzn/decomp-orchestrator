@@ -80,3 +80,12 @@ def test_a_choice_made_with_a_mask_is_written_as_the_choice(name, written, targe
     row = rows[hex(target.s.names[name][0])]
     text = (out / "out" / row["source"]).read_text() if row.get("source") else ""
     assert row["state"] in ("BYTE_MATCHED", "COMPILED") and written in text, (row["state"], row["reason"], row.get("refused"), text)
+
+
+def test_two_bytes_set_by_one_store_are_written_as_two(target, done):
+    """The compiler writes a two-byte constant of the source another way: the bytes are found only this way."""
+    rows, out = done
+    row = rows[hex(target.s.names["Cleared"][0])]
+    assert row["state"] == "BYTE_MATCHED", (row["reason"], row.get("nearest"))
+    text = (out / "out" / row["source"]).read_text()
+    assert "signed char member8;" in text and "signed char member9;" in text

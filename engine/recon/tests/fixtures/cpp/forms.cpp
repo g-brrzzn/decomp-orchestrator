@@ -40,3 +40,15 @@ extern "C" __declspec(noinline) int Otherwise(const int* p) { return *p ? 0 : 16
 extern "C" __declspec(noinline) int Either(const int* p) { return *p ? 40 : 7; }
 extern "C" __declspec(noinline) const int* Kept(const int* p, const int* q) { return p[1] ? q : 0; }
 extern "C" __declspec(noinline) int Mask(const int* p) { return *p ? -1 : 0; }
+
+struct Flags {
+    void* owner;
+    unsigned char open, dirty;
+};
+
+extern "C" __declspec(noinline) void Cleared(Flags* f, void* owner)
+{
+    f->owner = owner;
+    f->open = 1;
+    f->dirty = 0;
+}

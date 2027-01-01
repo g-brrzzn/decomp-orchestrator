@@ -112,6 +112,13 @@ class Workshop:
             at = resolve(r)
             if at is not None:
                 symbols[r.symbol] = (at, self.pack.size.get(at))
+        # what the object's other sections reference: the handlers of exceptions and what they call, the runtime's among them
+        names = {n: a - self.pack.image.image_base for n, a in c.unit.callees}
+        for s in coff.Object(x.object).symbols.values():
+            if s.section == 0 and s.name not in symbols:
+                at = names.get(coff.plain(s.name), self.pack.runtime(s.name))
+                if at is not None:
+                    symbols[s.name] = (at, self.pack.size.get(at))
         self.report = self.verifier.verify(self.rva, self.pack.size[self.rva], x.function.symbol, x.source.encode("ascii"), x.object, symbols)
         return self.report["result"] == "pass" and self.report["reason"] == PASS, str(self.report["reason"])
 

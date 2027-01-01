@@ -164,7 +164,7 @@ HANDLED = UnwindInfo(1, 3, 0, 1, None, 0x9000, IMAGE_AT, None, (UnwindCode(4, 0x
 
 
 def test_the_state_of_a_call_is_the_one_its_return_address_is_in():
-    u = eh.unwinding(eh_image(), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [L.RVA + 19, L.RVA + 20, L.RVA + 33])
+    u = eh.unwinding(eh_image(), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [(0, L.RVA + 19), (0, L.RVA + 20), (0, L.RVA + 33)])
     assert u == build.Unwinding(((-1, 0x9900), (0, 0)), ((L.RVA + 19, -1), (L.RVA + 20, 1), (L.RVA + 33, 1)), 0x28 - 0x48)
     assert eh.unwinding(eh_image(), [], L.RVA, []) is None
 
@@ -186,9 +186,9 @@ CAUGHT = dict(states=((-1, 0), (-1, 0)), ip=((L.RVA, 0),), tries=1)
 
 
 def test_an_exception_in_a_try_block_finds_the_handler_which_reads_the_frame():
-    u = eh.unwinding(eh_image(**CAUGHT), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [L.RVA + 20])
+    u = eh.unwinding(eh_image(**CAUGHT), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [(0, L.RVA + 20)])
     assert u.catches and u.states == ((-1, 0x9A00), (-1, 0)) and u.at == ((L.RVA + 20, 0),)
-    outside = eh.unwinding(eh_image(**{**CAUGHT, "ip": ((L.RVA, -1),)}), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [L.RVA + 20])
+    outside = eh.unwinding(eh_image(**{**CAUGHT, "ip": ((L.RVA, -1),)}), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [(0, L.RVA + 20)])
     assert outside.at == u.at                                  # a call outside every block is taken to reach one too
 
 
@@ -816,7 +816,7 @@ def test_the_smt_check_notices_a_wrong_function():
 
 def lost_store(fn, _abi):
     b, n, _o = where(fn, "store")
-    return build.thread_with(ps._drop_tokens(with_block(fn, b.id, ops=b.ops[:n] + b.ops[n + 1:])), list(fn.regions), CALLING, fn.assumptions)
+    return build.thread_with(ps.drop_tokens(with_block(fn, b.id, ops=b.ops[:n] + b.ops[n + 1:])), list(fn.regions), CALLING, fn.assumptions)
 
 
 def swapped_branch(fn, _abi):

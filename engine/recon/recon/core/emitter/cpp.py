@@ -81,8 +81,9 @@ class Emitter:
     def __init__(self, types: ty.Types, image_base: int, rva: int, name: str | None = None, prefix: str = "",
                  names: "Callable[[int], str | None]" = lambda at: None, thread_local: "Callable[[int], bool]" = lambda at: False,
                  imported: "Callable[[int], bool]" = lambda at: False, inside: "Callable[[int], bool]" = lambda at: False,
-                 float_pairs: bool = False) -> None:
+                 float_pairs: bool = False, quiet: frozenset[int] = frozenset()) -> None:
         """`names(address)`: the name a declaration gives a callee, or None for the name made from its address;
+        `quiet`: the callees known not to throw, declared `noexcept`;
         `thread_local(address)`: whether the object there is a thread-local variable (D-074), declared so;
         `imported(address)`: whether a callee is an import called through its slot, declared `dllimport` with C linkage;
         `inside(address)`: whether it is a place of the image, whose address is written as an object's, not as a number;
@@ -96,6 +97,7 @@ class Emitter:
         self.imported = imported
         self.inside = inside
         self.float_pairs = float_pairs
+        self.quiet = quiet
         self.pairs = False                                              # whether a copy was written as one
         self.lengths: dict[int, str] = {}                               # character width -> the length function used
         self.taken: set[str] = set()                                    # the names the body's callees are declared by
@@ -410,6 +412,14 @@ class Emitter:
                     out.append(pad + "} else {")
                     self.stmts(other, depth + 1, out)
                 out.append(pad + "}")
+            elif isinstance(s, A.Try):
+                out.append(pad + "try {")
+                self.stmts(s.body, depth + 1, out)
+                out.append(pad + "} catch (...) {")
+                self.stmts(s.handler, depth + 1, out)
+                out.append(pad + "}")
+            elif isinstance(s, A.Throw):
+                out.append(pad + "throw;")
             elif isinstance(s, A.Loop):
                 if s.form == "do":
                     out.append(pad + "do {")
@@ -432,7 +442,7 @@ class Emitter:
         halted: dict[int, int] = {}
 
         def lists(x) -> None:
-            for f in ("then", "other", "body"):
+            for f in ("then", "other", "body", "handler"):
                 if isinstance(b := getattr(x, f, None), tuple):
                     one(b)
             for a in getattr(x, "arms", ()):
@@ -519,7 +529,7 @@ class Emitter:
             more = [", ..." if ps else "..."] if is_variadic(s) else []
             if at in self.noreturn:
                 link = 'extern "C" __declspec(dllimport noreturn) ' if self.imported(at) else "__declspec(noreturn) "
-            decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))}{''.join(more)});")
+            decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))}{''.join(more)}){' noexcept' if at in self.quiet else ''};")
         decls += self.length_declarations()
         if self.float_pairs and self.pairs:
             decls.append("struct FloatPair { float x, y; };")

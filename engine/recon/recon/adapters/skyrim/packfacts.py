@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from recon.adapters.skyrim.image import PinnedImage
-from recon.adapters.skyrim.normal import leaf_size, normal_form
+from recon.adapters.skyrim.normal import leaf_size, normal_form, quiet_callees
 from recon.adapters.x64_msvc.abi import CALLING, SOURCE
 from recon.adapters.x64_msvc.imports import Import
 from recon.adapters.x64_msvc.symbols import SymbolMap, scoped
@@ -44,6 +44,7 @@ class PackFacts:
     imports: dict[int, Import] = field(default_factory=dict)
     #: imported function name -> the signature the platform's headers declare
     import_signatures: dict[str, Signature] = field(default_factory=dict)
+    _thunks: dict[str, list[int]] | None = None
     #: the import address table, [begin, end) RVAs
     iat: tuple[int, int] = (0, 0)
     #: function RVA -> (decorated name, signature) of a library function the image links, recognised by its code (libsig)
@@ -175,6 +176,16 @@ class PackFacts:
         sig = self.import_signatures.get(imp.name) if imp is not None and imp.name else None
         return None if sig is None else (f"{imp.library}!{imp.name}", sig)  # type: ignore[union-attr]
 
+    def runtime(self, name: str) -> int | None:
+        """Where the one function of the image that is the import of `name`, through its thunk, is; None without one alone."""
+        if self._thunks is None:
+            self._thunks = {}
+            for rva in self.size:
+                if self.extent(rva) in (6, 7) and (n := self.image.imported_through(rva)) is not None:
+                    self._thunks.setdefault(n, []).append(rva)
+        at = self._thunks.get(name, [])
+        return at[0] if len(at) == 1 else None
+
     def imported_slot(self, rva: int) -> bool:
         """Whether `rva` is a slot of the import address table whose function is declared."""
         imp = self.imports.get(rva)
@@ -215,10 +226,15 @@ class PackFacts:
         self.store = kn.SqliteStore(path, self.namespace())
         return self.store
 
+    def quiet(self, at: int) -> frozenset[int]:
+        """The functions the one at `at` calls that its exception data shows cannot throw (`normal.quiet_callees`)."""
+        base = self.image.image_base
+        return frozenset(base + rva for rva in quiet_callees(self.image, at - base))
+
     def program(self) -> Program:
         """A program for one search: what it analyses is spent from that search's budget, and kept in the store if any."""
         return Program(self.normal, SOURCE, CALLING, self.image.image_base, self.bytes_at, self.constant, self.declared,
-                       store=self.store, key=self.key, universe=self.functions, slot=self.slot_signature)
+                       store=self.store, key=self.key, universe=self.functions, slot=self.slot_signature, quiet=self.quiet)
 
 
 __all__ = ["PackFacts", "SCN_MEM_EXECUTE", "SCN_MEM_WRITE"]

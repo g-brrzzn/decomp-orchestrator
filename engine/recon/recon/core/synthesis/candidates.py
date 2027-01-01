@@ -29,11 +29,13 @@ from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape
 from recon.core.ir import idioms
 from recon.core.ir.build import UNCAUGHT
 from recon.core.ir.model import Arg, Const, Fn, Op
+from recon.core.ir.passes import byte_pair, split_pairs
 from recon.core.knowledge import MISSING, wait_for
 from recon.core.structuring import ast as A
 from recon.core.structuring import evaluate as ev
 from recon.core.synthesis.thread import thread_locals
 from recon.core.structuring.build import Builder
+from recon.core.structuring.catching import tried
 from recon.core.structuring.regions import Style, comparisons, structure
 from recon.core.structuring.rotate import unrotate
 from recon.core.synthesis.verdicts import Verdicts
@@ -57,6 +59,7 @@ class Choice:
     keep_reads: bool = False
     name_calls: bool = False                     # a call's result among a call's arguments kept in a variable
     float_pairs: bool = False                    # eight bytes only copied, as two floating values
+    byte_pairs: bool = False                     # a two-byte constant stored as two bytes
     flips: tuple[int, ...] = ()                  # open signs taken the other way, by position
     #: callees read another way: (the callee's place in the order of first call, which of its alternatives)
     callees: tuple[tuple[int, int], ...] = ()
@@ -81,6 +84,8 @@ class Choice:
             out.append("calls-named")
         if self.float_pairs:
             out.append("float-pairs")
+        if self.byte_pairs:
+            out.append("byte-pairs")
         if self.unrotate != d.unrotate:
             out.append("guarded-do-while")
         if self.undo != d.undo:
@@ -230,7 +235,7 @@ class Generator:
         return {self.targets[i]: alts[i][j] for i, j in c.callees}
 
     def lowered(self, c: Choice) -> tuple[Fn, Signature, dict[int, Signature]]:
-        key = (c.result, c.unrotate, c.undo, c.callees)
+        key = (c.result, c.unrotate, c.undo, c.callees, c.byte_pairs)
         if key not in self._lowered:
             other = self.read_as(c)
             while True:
@@ -250,6 +255,8 @@ class Generator:
         # a function that calls itself is called as it is written here
         own = Const(self.at, 8 * self.p.abi.word)
         src = constants(switches(self.undone() if c.undo else self.fn, self._bytes), self.p.constant)
+        if c.byte_pairs:
+            src = split_pairs(src, self.p.abi)
 
         # a call through a value: as the function its memory is known to hold, or what its site shows, on the form being lowered
         through = {**indirect_signatures(src, self.p.conv, tails=True, returned=result),
@@ -309,8 +316,8 @@ class Generator:
         rva = self.at - self.p.base
         emitter = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
                           imported=lambda at: self.p.imported(at) is not None,
-                          inside=lambda at: self.p.image(at, 1) is not None, float_pairs=c.float_pairs)
-        unit = emitter.unit(body, rva)
+                          inside=lambda at: self.p.image(at, 1) is not None, float_pairs=c.float_pairs, quiet=self.p.quiet(self.at))
+        unit = emitter.unit(tried(body), rva)
         if c == Choice():
             self.copies = emitter.pairs
         verdict = self.verdicts.of(body, sig, self._called(callees, self.read_as(c)), size_of(t), objects_of(f))
@@ -345,9 +352,10 @@ class Generator:
             *([replace(base, flips=tuple(range(self.open)))] if self.open > 1 else []),
             replace(base, undo=False),
         ]
-        # two forms of writing, offered only where the canonical tree has what they change. Before the other results: a
+        # forms of writing, offered only where the canonical tree has what they change. Before the other results: a
         # form of theirs that compiles to the same code comes first, and it returns what the code says best
-        written = [*([replace(base, name_calls=True)] if self.nested else []), *([replace(base, float_pairs=True)] if self.copies else [])]
+        written = [*([replace(base, name_calls=True)] if self.nested else []), *([replace(base, float_pairs=True)] if self.copies else []),
+                   *([replace(base, byte_pairs=True)] if any(byte_pair(o) for _b, o in self.fn.ops()) else [])]
         yield from single
         yield from written
         last = [*(replace(base, result=k) for k in range(1, len(self.results))), replace(base, keep_reads=True)]
@@ -376,11 +384,14 @@ class Generator:
         for x in read:                                                  # and with the forms of the first stage
             for a in single:
                 yield replace(a, callees=x.callees)
-        for x in written:                                               # those two with the other forms, after all else
+        def with_forms(a: Choice, forms: Iterable[Choice]) -> Choice:
+            return replace(a, **{f: any(getattr(x, f) for x in forms) for f in ("name_calls", "float_pairs", "byte_pairs")})
+        for x in written:                                               # those with the other forms, after all else
             for a in [*styles, *read]:
-                yield replace(a, name_calls=a.name_calls or x.name_calls, float_pairs=a.float_pairs or x.float_pairs)
-        if len(written) == 2:
-            yield replace(base, name_calls=True, float_pairs=True)
+                yield with_forms(a, (x,))
+        for n in range(2, len(written) + 1):
+            for some in combinations(written, n):
+                yield with_forms(base, some)
 
     def stages(self, keep_rejected: bool = False) -> Iterator[Report]:
         """What has been found after the first stage, and again after the second.

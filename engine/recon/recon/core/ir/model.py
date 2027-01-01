@@ -28,6 +28,11 @@ Type = Union[int, str]            # a width in bits, or the region whose token i
 #: the address `frame + off`, where frame is the stack pointer on entry
 FRAME = "frame"
 #: effects: kind -> number of arguments, None when it varies
+#: the address of no function: a call of it asks whether an exception arrives here (`ir/catching.py`)
+CAUGHT = 0xFFFF_FFFF_CA7C_0000
+#: the same where the compiler found that nothing in the try block throws: no call follows that the question is about
+UNTHROWN = CAUGHT + 1
+QUESTIONS = frozenset({CAUGHT, UNTHROWN})
 EFFECTS: dict[str, int | None] = {"load": 1, "store": 2, "blockcopy": 4, "blockfill": 4, "fence": 0, "trap": 1, "call": None}
 #: terminators: kind -> (number of arguments, number of targets), None when it varies
 TERMS: dict[str, tuple[int | None, int | None]] = {

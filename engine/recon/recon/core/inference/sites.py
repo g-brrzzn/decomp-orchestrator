@@ -14,7 +14,7 @@ from typing import Callable
 from recon.core.analysis import graph
 from recon.core.inference import signature as sg
 from recon.core.inference.shapes import INT, Convention, Signature, Slot, outgoing
-from recon.core.ir.model import Arg, Const, Fn, Op, Phi
+from recon.core.ir.model import QUESTIONS, Arg, Const, Fn, Op, Phi
 
 
 def direct_callees(fn: Fn, held: Callable[[int], int | None] | None = None) -> tuple[int, ...]:
@@ -26,7 +26,8 @@ def direct_callees(fn: Fn, held: Callable[[int], int | None] | None = None) -> t
     for b in fn.blocks:
         for o in (*b.ops, b.term):
             if o.kind in ("call", "tail") and o.args and isinstance(o.args[0], Const):
-                out.setdefault(o.args[0].value, None)
+                if o.args[0].value not in QUESTIONS:
+                    out.setdefault(o.args[0].value, None)
             elif held is not None and o.kind in ("call", "tail") and o.args:
                 t = held_target(d, o.args[0], held)
                 if t is not None:

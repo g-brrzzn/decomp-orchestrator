@@ -758,3 +758,24 @@ Three ways a function's caller learns how to call it, found on two projects adde
 - **A pointer in memory that can be written has the type of the declared function it holds at the start** (a library's
   `malloc`, to be replaced by the program's own). A function known only by its code does not give the type: it may not use
   all that it is given.
+
+## D-077 · 2027-01-01 · A handler that cleans up and throws again is part of the graph, and written as `try` and `catch`
+Of the 108 functions of yaml-cpp with a try block, every one has a single `catch (...)`, and all but four end it with `throw;`.
+
+- **In the graph.** Right before each call the try block covers (its state says so) stands a question with an answer nobody
+  knows, and where the answer is yes, the handler's own code, read from its funclet, with the frame it is handed as the
+  function's frame. Every transformation, the structuring and the execution check then meet the way through the handler as
+  they meet any other; the check answers yes to one question in eight, the same on both sides.
+- **In the source.** The emitter writes the questions as one `try` block. It is refused unless every call in the block is the
+  first after a question, every question has the same handler word for word, and nothing jumps into the block.
+- **Where no call in the block throws**, the compiler keeps the handler and covers nothing with it. The question is then
+  asked once, where the last thing the handler reads has been kept; where the block is placed changes none of the bytes seen.
+- **Callees that cannot throw.** The exception data gives a handler a state only from its first call that may throw. Those
+  called before it are declared `noexcept`, as D-059 declares the function itself.
+- **The comparator gets every name the object references**, not only those of the function's own code, and compares the
+  handler's bytes and the exception tables: a byte match covers them.
+- Refused as before: handlers that come back into the function, that catch a type, that write to the frame, that throw
+  something else, and functions that also clean up objects.
+
+A store of a two-byte constant is also offered as two stores of one byte: the compiler joins neighbouring byte fields into
+one store, and writes a two-byte constant of the source another way.
