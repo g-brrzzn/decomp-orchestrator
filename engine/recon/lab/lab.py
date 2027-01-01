@@ -127,16 +127,17 @@ def lib_dirs(tool) -> list[Path]:
     return out
 
 
-def sizes_of(objs: list[Path]) -> dict[str, tuple[int, str]]:
-    """Each external function's size (its COMDAT section's, the recipe compiles with /Gy) and object, by decorated name."""
+def sizes_of(objs: list[Path]) -> dict[tuple[str, str], int]:
+    """Each external function's size (its COMDAT section's, the recipe compiles with /Gy), by decorated name and object: an inline
+    function has a copy in each object that uses it, not all of one size, and the map says whose the linker kept."""
     import pecoff
 
-    out: dict[str, tuple[int, str]] = {}
+    out: dict[tuple[str, str], int] = {}
     for o in objs:
         c = pecoff.CoffObject(o.read_bytes())
         for s in c.symbols.values():
             if s.storage == pecoff.STORAGE_EXTERNAL and s.section > 0 and c.section(s.section).flags & pecoff.SCN_CNT_CODE:
-                out[s.name] = (c.section(s.section).raw_size, o.name)
+                out[s.name, o.name] = c.section(s.section).raw_size
     return out
 
 
@@ -191,10 +192,9 @@ def build(p: dict, data: Path, upstream: Path, tarballs: Path | None = None) -> 
         if m:
             base = int(m.group(1), 16)
         m = re.match(r"\s*[0-9a-f]{4}:[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{16}) f\s+(?:i\s+)?(\S+)", line)
-        if m and m.group(1) in sizes:
-            size, obj = sizes[m.group(1)]
-            if size:
-                truth[int(m.group(2), 16) - base] = {"name": m.group(1), "size": size, "object": obj}
+        size = sizes.get((m.group(1), m.group(3))) if m else None
+        if size:
+            truth[int(m.group(2), 16) - base] = {"name": m.group(1), "size": size, "object": m.group(3)}
     (pack / "image.bin").write_bytes(blob)
     (pack / "pack.json").write_text(json.dumps({"schema": 1, "build_id": "synthetic", "image": "image.bin",
                                                 "image_sha256": hashlib.sha256(blob).hexdigest(),

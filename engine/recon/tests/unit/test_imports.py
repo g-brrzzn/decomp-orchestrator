@@ -105,3 +105,17 @@ def test_a_name_at_the_very_end_of_what_can_be_read_is_read():
             raise ValueError("outside the section")
         return blob[rva:rva + n]
     assert import_slots(blob, read)[0x1110] == Import("library1.dll", "Wait2")
+
+
+def test_a_slot_of_a_cpp_import_is_declared_by_its_decorated_name():
+    """It is known for what it takes, by a name that is no identifier: a source names it as any other function."""
+    from types import SimpleNamespace
+
+    from recon.adapters.skyrim.packfacts import PackFacts
+    from recon.adapters.x64_msvc import decorated
+
+    name = "?_Xlength_error@std@@YAXPEBD@Z"
+    sig = decorated.signature(name)
+    pack = SimpleNamespace(image=SimpleNamespace(image_base=0x1000), declarations={}, imports={0x50: Import("msvcp140.dll", name)}, import_signatures={name: sig})
+    assert sig is not None and PackFacts.declared(pack, 0x1050) == (name, sig)
+    assert not name.isidentifier()

@@ -37,8 +37,8 @@ def test_members_take_this_and_constructors_give_it_back():
 def test_what_no_register_carries_says_nothing():
     assert sig("?Take@@YAXUPair@@@Z") is None                              # a structure by value
     assert sig("?Print@@YAHPEBDZZ") is None                                # variadic
-    assert sig("?Call@@YAXP6AXH@Z@Z") is None                              # a function pointer parameter
-    assert sig("??$Max@H@@YAHHH@Z") is None                                # a template
+    assert sig("?Print@@YAXP6AXHZZ@Z") is None                             # a pointer to a variadic function
+    assert sig("??$Max@H@@YA?AUPair@@HH@Z") is None                        # a structure returned
     assert sig("plain_c_name") is None
     assert sig("?Broken@@YAH") is None
 
@@ -89,3 +89,8 @@ def test_short_code_is_identified_only_where_its_relocation_agrees():
     image[0x60:0x65] = bytes([0xE9]) + (0x180 - 0x65).to_bytes(4, "little", signed=True)     # jumps to nothing identified
     found = libsig.identify(lib, {0x100: len(body), 0x40: 5, 0x60: 5}, lambda rva, n: bytes(image[rva:rva + n]))
     assert found == {0x100: frozenset({"big"}), 0x40: frozenset({"to_big"})}
+
+
+def test_pointers_to_functions_and_templates_are_read():
+    assert sig("?Call@@YAXP6AXH@Z@Z") == ((I64,), None)                    # void Call(void (*)(int))
+    assert sig("??$Max@H@@YAHHH@Z") == ((I32, I32), I32)                   # int Max<int>(int, int)

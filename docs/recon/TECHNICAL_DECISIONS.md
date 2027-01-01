@@ -744,3 +744,17 @@ itself merged where two ways meet. D-074 matched only straight-line reaches, so 
 Measured (campaign only, 3 workers, 29 min): development `READS_A_LOCATION_NOBODY_SET` 131 -> 126, byte-matched the same
 107 + 10, none lost or won; the five freed stop next at `CALLEE_SIGNATURE_UNKNOWN`, `CONSTRUCT_UNSUPPORTED` 2,
 `MEMBER_NOT_DECLARED` and `TAIL_RESULT_DIFFERS`.
+
+## D-076 · 2027-01-01 · Signatures of C++ imports, of functions that catch, and of pointers that start as a declared function
+Three ways a function's caller learns how to call it, found on two projects added to the lab (cJSON, yaml-cpp).
+
+- **A C++ import is declared by its decorated name.** It encodes what the function takes and returns. The reader goes past
+  templates and pointers to functions; what it cannot read (a class by value, a variadic list) still says nothing. Of the
+  4,307 names of the lab it reads, every parameter and result is the one the system's own undecoration gives.
+- **A function with `catch` blocks has a signature and no source.** It is represented as what it does when no exception is
+  caught, and says so (`no-exception-is-caught`). Every call of it is taken to reach a handler, which reads the frame, so a
+  parameter kept there only for a handler is still a parameter. One that returns only after a handler stays refused, and
+  so does the source of every function that catches: it would leave the handlers out. This narrows D-028.
+- **A pointer in memory that can be written has the type of the declared function it holds at the start** (a library's
+  `malloc`, to be replaced by the program's own). A function known only by its code does not give the type: it may not use
+  all that it is given.

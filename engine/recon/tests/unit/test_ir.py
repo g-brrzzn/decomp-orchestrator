@@ -17,7 +17,7 @@ from asm import BASE, Asm, C, I, R, mem  # noqa: E402
 
 from recon.adapters.x64_msvc import eh  # noqa: E402
 from recon.adapters.x64_msvc import program as pg  # noqa: E402
-from recon.adapters.x64_msvc.abi import CALLING  # noqa: E402
+from recon.adapters.x64_msvc.abi import CALLING, SOURCE  # noqa: E402
 from recon.adapters.x64_msvc.unwind import UnwindCode, UnwindInfo  # noqa: E402
 from recon.core import evaluate as ev  # noqa: E402
 from recon.core import sem  # noqa: E402
@@ -141,13 +141,16 @@ def test_what_cannot_be_represented_is_refused():
 IMAGE_AT = 0x20000
 
 
-def eh_image(states=((-1, 0x9900), (0, 0)), ip=((L.RVA, -1), (L.RVA + 20, 1)), magic=0x19930522, tries=0, help_=0x28, spec=0, flags=1, cut=0):
-    """A reader over made-up exception data: handler data, FuncInfo, unwind map, ip map."""
+def eh_image(states=((-1, 0x9900), (0, 0)), ip=((L.RVA, -1), (L.RVA + 20, 1)), magic=0x19930522, tries=0, help_=0x28, spec=0, flags=1, cut=0, block=(0, 0, 1)):
+    """A reader over made-up exception data: handler data, FuncInfo, unwind map, ip map, one try block and its handler."""
     info = IMAGE_AT + 0x10
     blob = struct.pack("<I", info) + b"\0" * 12
-    blob += struct.pack("<IiIIIIIiII", magic, len(states), IMAGE_AT + 0x100, tries, 0, len(ip), IMAGE_AT + 0x200, help_, spec, flags)
+    blob += struct.pack("<IiIIIIIiII", magic, len(states), IMAGE_AT + 0x100, tries, IMAGE_AT + 0x300, len(ip), IMAGE_AT + 0x200, help_, spec, flags)
     blob = blob.ljust(0x100, b"\0") + b"".join(struct.pack("<iI", *s) for s in states)
     blob = blob.ljust(0x200, b"\0") + b"".join(struct.pack("<Ii", *x) for x in ip)
+    if tries:
+        blob = blob.ljust(0x300, b"\0") + struct.pack("<iiiiI", *block, 1, IMAGE_AT + 0x320)
+        blob = blob.ljust(0x320, b"\0") + struct.pack("<IIIII", 0x40, 0, 0, 0x9A00, 0x38)
     blob = blob[:len(blob) - cut]
 
     def read(rva, n):
@@ -167,7 +170,7 @@ def test_the_state_of_a_call_is_the_one_its_return_address_is_in():
 
 
 @pytest.mark.parametrize("change,why", [
-    ({"magic": 0x19930521}, eh.NOT_UNDERSTOOD), ({"tries": 1}, "catch-blocks-not-represented"), ({"flags": 0}, "asynchronous-exceptions-not-represented"),
+    ({"magic": 0x19930521}, eh.NOT_UNDERSTOOD), ({"tries": 1, "cut": 8}, eh.MALFORMED), ({"tries": 1, "block": (1, 0, 1)}, eh.MALFORMED), ({"tries": 1, "block": (0, 1, 1)}, eh.MALFORMED), ({"flags": 0}, "asynchronous-exceptions-not-represented"),
     ({"spec": 4}, "exception-specification-not-represented"), ({"flags": 9}, "exception-specification-not-represented"),
     ({"states": ((0, 1),)}, eh.MALFORMED), ({"states": ((-2, 1),)}, eh.MALFORMED), ({"ip": ((L.RVA, 5),)}, eh.MALFORMED), ({"ip": ((L.RVA, 0), (L.RVA, 1))}, eh.MALFORMED), ({"cut": 4}, eh.MALFORMED)])
 def test_exception_data_that_is_not_understood_is_refused(change, why):
@@ -177,6 +180,40 @@ def test_exception_data_that_is_not_understood_is_refused(change, why):
     a = Asm()
     a(A.sub_rsp(0x48))(A.add_rsp(0x48))(A.ret())
     assert pg.to_ir(L.analysed(a), BASE, [(L.RVA, L.RVA + 64, HANDLED)], eh_image(**change)).detail == why
+
+
+CAUGHT = dict(states=((-1, 0), (-1, 0)), ip=((L.RVA, 0),), tries=1)
+
+
+def test_an_exception_in_a_try_block_finds_the_handler_which_reads_the_frame():
+    u = eh.unwinding(eh_image(**CAUGHT), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [L.RVA + 20])
+    assert u.catches and u.states == ((-1, 0x9A00), (-1, 0)) and u.at == ((L.RVA + 20, 0),)
+    outside = eh.unwinding(eh_image(**{**CAUGHT, "ip": ((L.RVA, -1),)}), [(L.RVA, L.RVA + 64, HANDLED)], L.RVA, [L.RVA + 20])
+    assert outside.at == u.at                                  # a call outside every block is taken to reach one too
+
+
+def test_a_function_that_catches_is_represented_without_its_handlers_and_says_so():
+    a = Asm()
+    a(A.sub_rsp(0x48))(A.add_rsp(0x48))(A.ret())
+    assert build.UNCAUGHT in pg.to_ir(L.analysed(a), BASE, [(L.RVA, L.RVA + 64, HANDLED)], eh_image(**CAUGHT)).assumptions
+    b = Asm()                                                  # it returns only after a handler: nothing says what
+    b(A.sub_rsp(0x48))(I.create(C.INT3))
+    assert pg.to_ir(L.analysed(b), BASE, [(L.RVA, L.RVA + 64, HANDLED)], eh_image(**CAUGHT)).detail == "catch-blocks-not-represented"
+
+
+def test_what_a_function_keeps_for_its_handlers_is_a_parameter():
+    """Its second argument is put in the frame and never read again outside the handlers, which have only the frame."""
+    from recon.core.inference import lower as lw
+    from recon.core.inference.signature import INT, Signature, Slot
+
+    a = Asm()
+    a(A.sub_rsp(0x48))(A.store(mem(R.RSP, 0x58), R.RDX)).branch(C.CALL_REL32_64, 0x9000)(A.add_rsp(0x48))(A.ret())
+
+    def slots(**data):
+        fn = ps.normalise(pg.to_ir(L.analysed(a), BASE, [(L.RVA, L.RVA + 64, HANDLED)], eh_image(**data)), CALLING)
+        return lw.lower(fn, SOURCE, CALLING, lambda _t: Signature((), None), None, signature_only=True)[1]
+    assert slots(**CAUGHT) == (Slot(INT, 64), Slot(INT, 64))
+    assert slots(states=((-1, 0),), ip=((L.RVA, 0),)) == ()
 
 
 def cleaning() -> Asm:

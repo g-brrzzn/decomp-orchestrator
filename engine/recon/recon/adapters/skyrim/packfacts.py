@@ -150,8 +150,9 @@ class PackFacts:
         d = self.declarations.get(at - self.image.image_base)
         if d is None:
             imp = self.imports.get(at - self.image.image_base)
-            if imp is not None and imp.name and imp.name.isidentifier() and imp.name in self.import_signatures:
-                # a slot of the import address table, called through (`call [slot]`): the import, by its own name
+            if imp is not None and imp.name and imp.name in self.import_signatures:
+                # a slot of the import address table, called through (`call [slot]`): the import, by its own name (a
+                # decorated one is no identifier the source can call, so callers name it as they name any other function)
                 return imp.name, self.import_signatures[imp.name]
             lib = self.library.get(at - self.image.image_base)
             if lib is not None:

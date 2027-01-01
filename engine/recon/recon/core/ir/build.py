@@ -32,7 +32,12 @@ class Unwinding:
     at: tuple[tuple[int, int], ...]        # (where a call returns to, the state there)
     help: int | None                       # the runtime's own place in the frame
     noexcept: bool = False
+    catches: bool = False                  # some are caught: the action of their state is the first handler's
 
+
+#: the function catches exceptions, and its IR is only what it does when none arrives: enough to read how it is called
+#: (an exception that is caught finds what the frame holds), not to write its source
+UNCAUGHT = "no-exception-is-caught"
 
 HELP_VALUE = (1 << 64) - 2
 
@@ -268,6 +273,10 @@ class _Builder:
         fn = self.finish()
         if self.eh is not None:
             fn = replace(fn, unwind=self.eh.states, noexcept=self.eh.noexcept)
+            if self.eh.catches:
+                if not any(b.term.kind in ("return", "tail") for b in fn.blocks):
+                    raise BuildRefusal("catch-blocks-not-represented")      # it returns, if it does, after a handler
+                fn = replace(fn, assumptions=tuple(sorted({*fn.assumptions, UNCAUGHT})))
             h = self.eh.help if any(o.kind == "unwind-help" for o in self.obs) else None
             d = {v: o for v, (_b, o) in fn.defining().items()}
             for _b, o in fn.ops():
@@ -639,4 +648,4 @@ def build(g: cf.Cfg, flow: Flow, frame: Frame | None, abi: Abi, widths: dict[str
     return b.go()
 
 
-__all__ = ["ARRIVAL", "BuildRefusal", "OTHER", "Unwinding", "build", "cleans", "settle_memory", "simplify_phis", "substitute", "thread_with"]
+__all__ = ["ARRIVAL", "BuildRefusal", "OTHER", "UNCAUGHT", "Unwinding", "build", "cleans", "settle_memory", "simplify_phis", "substitute", "thread_with"]

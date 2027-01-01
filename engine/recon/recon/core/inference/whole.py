@@ -373,11 +373,31 @@ class Program:
 
     def _held(self, address: int) -> int | None:
         """The function of the program whose address read-only memory at `address` holds (D-073): a constant function
-        pointer, not an import's slot (a declaration gives those, `slot`)."""
+        pointer, not an import's slot (a declaration gives those, `slot`). Memory that can be written may hold another
+        function by then, of the same type: the one it holds at the start tells that type when it is declared (a library's
+        `malloc`, to be replaced by the program's own), not when it is read off its code, which may not use all it is given."""
         if self._slot(address) is not None:
             return None
         c = self.constant(address, 64)
-        return c if c is not None and self._key(c) is not None else None
+        if c is None:
+            start = self.image(address, 8)
+            c = int.from_bytes(start, "little") if start else 0
+            if not c or self._declared(c) is None:
+                return None
+        return c if self._key(c) is not None else None
+
+    def through_memory(self, fn: Fn) -> dict[int, Signature]:
+        """The values of `fn` read from memory known to hold a function (an import's slot, `_held`): its signature."""
+        out: dict[int, Signature] = {}
+        for v, (_b, o) in fn.defining().items():
+            if isinstance(o, Op) and o.kind == "load" and fn.types[v] == 64 and isinstance(o.args[0], Const):
+                sig = self._slot(o.args[0].value)
+                if sig is None:
+                    held = self._held(o.args[0].value)
+                    sig = self.signature(held) if held is not None else None
+                if sig is not None:
+                    out[v] = sig
+        return out
 
     def name(self, at: int) -> str | None:
         """The name a declaration gives the function at `at`, when it is a plain identifier the source can call."""
@@ -685,26 +705,17 @@ class Program:
 
     def _resolver(self, fn: Fn) -> tuple[Callable[[Arg], Signature | None], dict, Reading]:
         """How `fn`'s calls are read: a direct callee by its signature; a call through a value read from a slot that holds
-        a declared function (an import) by that declaration; one read from read-only memory that holds a function's address
-        by that function's signature (D-073); any other call through a value by what the site shows.
+        a declared function (an import) by that declaration; one read from memory that holds a function's address by that
+        function's signature (D-073, `_held`); any other call through a value by what the site shows.
         Every reading of `fn`'s own code goes through this one resolver, so they agree on what its results are."""
         through = indirect_signatures(fn, self.conv, tails=True)
-        imported: dict[int, Signature] = {}
-        for v, (_b, o) in fn.defining().items():
-            if isinstance(o, Op) and o.kind == "load" and o.args and isinstance(o.args[0], Const):
-                sig = self._slot(o.args[0].value)
-                if sig is None:
-                    held = self._held(o.args[0].value)
-                    sig = self.signature(held) if held is not None else None
-                if sig is not None:
-                    imported[v] = sig
-
+        known = self.through_memory(fn)
         direct = self.reading(fn)
 
         def resolve(t: Arg) -> Signature | None:
             if isinstance(t, Const):
                 return direct(t)
-            return imported.get(t) or through.get(t)  # type: ignore[arg-type]
+            return known.get(t) or through.get(t)  # type: ignore[arg-type]
         return resolve, through, direct
 
     def _left_open(self, fn: Fn, resolve: Callable[[Arg], Signature | None], result: Slot | None) -> tuple[tuple[str, str], ...]:

@@ -27,6 +27,7 @@ from recon.core.inference.signature import INT, Convention, Evidence, NotReconst
 from recon.core.inference.sites import call_sites, caller_set, computed_width, direct_callees, indirect_signatures, is_variadic  # noqa: F401
 from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape, ir_nodes, open_slot  # noqa: F401
 from recon.core.ir import idioms
+from recon.core.ir.build import UNCAUGHT
 from recon.core.ir.model import Arg, Const, Fn, Op
 from recon.core.knowledge import MISSING, wait_for
 from recon.core.structuring import ast as A
@@ -166,7 +167,10 @@ class Generator:
         self.at = at
         # the reaches of thread-local variables read as the variables (D-074): `thread`, where the program's image keeps them
         self.thread = getattr(program, "thread", None)
-        self.fn = through_slots(thread_locals(program.normal(at), self.thread), program.imported)
+        normal = program.normal(at)
+        if UNCAUGHT in normal.assumptions:       # part of what it does: how it is called, and no source
+            raise NotReconstructed("CATCH_BLOCKS_NOT_REPRESENTED")
+        self.fn = through_slots(thread_locals(normal, self.thread), program.imported)
         self.verdicts = Verdicts(program, self.fn)
         #: how its direct calls are read, the same way its own signature was inferred with
         self.reading = program.reading(self.fn)
@@ -247,8 +251,9 @@ class Generator:
         own = Const(self.at, 8 * self.p.abi.word)
         src = constants(switches(self.undone() if c.undo else self.fn, self._bytes), self.p.constant)
 
-        # a call through a value: what its site shows (`indirect_signatures`), on the form being lowered
-        through = indirect_signatures(src, self.p.conv, tails=True, returned=result)
+        # a call through a value: as the function its memory is known to hold, or what its site shows, on the form being lowered
+        through = {**indirect_signatures(src, self.p.conv, tails=True, returned=result),
+                   **{v: s for v, s in self.p.through_memory(src).items() if not is_variadic(s)}}
         called = {o.args[0] for _b, o in src.ops() if o.kind == "call"}
         for b in src.blocks:                 # a jump's result is the function's own
             if b.term.kind == "tail" and b.term.args[0] in through and b.term.args[0] not in called:

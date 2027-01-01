@@ -32,7 +32,7 @@ from recon.adapters.skyrim.manifest import frontier_key, inputs
 from recon.adapters.skyrim.pack import Pack
 from recon.adapters.skyrim.packfacts import SCN_MEM_EXECUTE
 from recon.adapters.skyrim.verify import PASS, Verifier
-from recon.adapters.x64_msvc import coff
+from recon.adapters.x64_msvc import coff, decorated
 from recon.adapters.x64_msvc import declarations as D
 from recon.adapters.x64_msvc import unwind as uw
 from recon.adapters.x64_msvc.headers import import_signatures
@@ -199,11 +199,13 @@ def pack_of(worktree: Path, checkout: Path, knowledge: str | None) -> tuple[Pack
 def with_imports(pack: Pack, checkout: Path) -> Pack:
     """What the image imports, slot by slot, and the signatures the platform's headers declare of those functions (D-052).
     The signatures are derived once for an image, a compiler and the code that derives them, and kept (privately, under
-    the checkout's recon data) for every later process. Without a compiler nothing is declared: the imports stay unknown."""
+    the checkout's recon data) for every later process. Without a compiler those stay unknown. A C++ function is imported by
+    its decorated name, which says itself what it takes and returns (`x64_msvc/decorated`)."""
     image = pack.image
     pack.imports = import_slots(image.pe.blob, image.read)
     pack.iat = iat_range(image.pe.blob)
     names = sorted({i.name for i in pack.imports.values() if i.name})
+    pack.import_signatures = {n: s for n in names if (s := decorated.signature(n)) is not None}
     try:
         tool = discover(checkout)
     except ToolchainUnavailable:
@@ -218,7 +220,7 @@ def with_imports(pack: Pack, checkout: Path) -> Pack:
         found = import_signatures(tool, where / f"work-{os.getpid()}", names)
         write_atomically(path, json.dumps({n: kn.signature_data(s) for n, s in sorted(found.items())}, sort_keys=True))
         shutil.rmtree(where / f"work-{os.getpid()}", ignore_errors=True)
-    pack.import_signatures = {n: s for n, s in found.items() if s is not None}
+    pack.import_signatures |= {n: s for n, s in found.items() if s is not None}
     return pack
 
 

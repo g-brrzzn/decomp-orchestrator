@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What a C++ frame handler's data (FuncInfo, version 3) says about one function: the unwind states, and the state at each address.
 
-The state of a call is the one its return address is in, which is how the runtime looks it up. Only functions whose exceptions
-do nothing but clean up are represented: a catch block comes back into the function, and those edges are not built.
+The state of a call is the one its return address is in, which is how the runtime looks it up. A catch block comes back
+into the function, and those edges are not built: a function that has one is represented as what it does when no
+exception is caught, and says so (`build.UNCAUGHT`).
 Anything else is a fixed reason; nothing is guessed.
 """
 from __future__ import annotations
@@ -25,7 +26,7 @@ MALFORMED = "exception-data-malformed"
 class FuncInfo:
     states: tuple[tuple[int, int], ...]       # (the state after its action, RVA of the action or 0)
     ip: tuple[tuple[int, int], ...]           # (RVA from which, state)
-    tries: int
+    tries: tuple[tuple[int, int], ...]        # (the lowest state of a try block, RVA of its first handler)
     unwind_help: int                          # offset from the establisher frame
     specification: int
     flags: int
@@ -52,11 +53,12 @@ def read_funcinfo(read: Reader, info: UnwindInfo) -> FuncInfo:
     if magic != FUNCINFO_MAGIC:
         raise EhError(NOT_UNDERSTOOD)
     try:
-        _m, n, umap, tries, _tmap, nip, imap, help_, spec, flags = struct.unpack("<IiIIIIIiII", read(at, 40))
-        if not 0 <= n <= MAX_STATES or nip > 4 * MAX_STATES:
+        _m, n, umap, ntries, tmap, nip, imap, help_, spec, flags = struct.unpack("<IiIIIIIiII", read(at, 40))
+        if not 0 <= n <= MAX_STATES or nip > 4 * MAX_STATES or ntries > MAX_STATES:
             raise EhError(MALFORMED)
         raw = read(umap, 8 * n) if n else b""
         states = tuple(struct.unpack_from("<iI", raw, 8 * k) for k in range(n))
+        tries = tuple(_try_block(read, tmap + 20 * k, n) for k in range(ntries))
         raw = read(imap, 8 * nip) if nip else b""
         ip = tuple(struct.unpack_from("<Ii", raw, 8 * k) for k in range(nip))
     except (ValueError, struct.error) as e:
@@ -64,6 +66,15 @@ def read_funcinfo(read: Reader, info: UnwindInfo) -> FuncInfo:
     if any(not -1 <= to < s for s, (to, _a) in enumerate(states)) or any(not -1 <= s < n for _a, s in ip) or any(a >= b for (a, _s), (b, _t) in zip(ip, ip[1:])):
         raise EhError(MALFORMED)
     return FuncInfo(states, ip, tries, help_, spec, flags)
+
+
+def _try_block(read: Reader, at: int, states: int) -> tuple[int, int]:
+    """A TryBlockMapEntry: its lowest state and where the first of its handlers starts."""
+    low, high, catch_high, n, handlers = struct.unpack("<iiiiI", read(at, 20))
+    if not 0 <= low <= high < catch_high < states or not 0 < n <= MAX_STATES:
+        raise EhError(MALFORMED)
+    (handler,) = struct.unpack("<I", read(handlers + 12, 4))     # HandlerType: adjectives, type, catch object, handler, frame
+    return low, handler
 
 
 def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int, ends: list[int]) -> Unwinding | None:
@@ -75,8 +86,6 @@ def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int
         raise EhError(NOT_UNDERSTOOD)
     info = with_handler[0][1]
     f = read_funcinfo(read, info)
-    if f.tries:
-        raise EhError("catch-blocks-not-represented")
     if not f.flags & EHS:
         raise EhError("asynchronous-exceptions-not-represented")
     if f.specification or f.flags & ~(EHS | NOEXCEPT):
@@ -87,7 +96,20 @@ def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int
         raise EhError(NOT_UNDERSTOOD)
     sets = [c.offset for c in steps if c.sets_frame]
     depth = sum(c.alloc for c in steps if not sets or c.offset <= sets[0])
-    return Unwinding(f.states, tuple(sorted((r, f.state_at(r)) for r in ends)), f.unwind_help - depth, bool(f.flags & NOEXCEPT))
+    states = list(f.states)
+    for low, handler in f.tries:             # an exception in the block runs the handler, which reads the frame
+        to, action = states[low]
+        states[low] = (to, action or handler)
+    # the compiler leaves no call in a try block none of whose calls may throw, and still keeps in the frame what its handler
+    # would read: every call of a function that catches is taken to reach one
+    def found(state: int) -> int:
+        k = state
+        while k >= 0 and not states[k][1]:
+            k = states[k][0]
+        return f.tries[0][0] if k < 0 and f.tries else state
+
+    at = tuple(sorted((r, found(f.state_at(r))) for r in ends))
+    return Unwinding(tuple(states), at, f.unwind_help - depth, bool(f.flags & NOEXCEPT), bool(f.tries))
 
 
 #: the runtime's handler for structured exceptions, which walks a scope table (D-072)

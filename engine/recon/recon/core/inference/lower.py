@@ -17,7 +17,7 @@ from recon.core.inference import locals as fr
 from recon.core.inference.sites import Written, caller_set, is_variadic, outgoing, variadic_site
 from recon.core.ir import memory as mem
 from recon.core.ir import passes
-from recon.core.ir.build import drop_dead, simplify_phis, substitute
+from recon.core.ir.build import UNCAUGHT, drop_dead, simplify_phis, substitute
 from recon.core.ir.model import FRAME, Arg, Block, Const, Fn, Op, Phi, Term
 
 #: operations that compute with floating values (a value one of them uses is floating)
@@ -417,6 +417,34 @@ def _spilled(fn: Fn, conv: Convention, abi, d: dict, params: dict) -> set[int]:
     return out
 
 
+def _held_for_handlers(fn: Fn, conv: Convention) -> dict[int, Slot]:
+    """The register parameters a function that catches exceptions keeps in its frame: position -> as what. A handler is
+    handed the frame and no register, so what is kept and not read again on the way without exceptions is kept for it."""
+    d = {v: o for v, (_b, o) in fn.defining().items()}
+    params = {v: n for n, v in fn.params}
+    place = {n: (k, kind) for k, pair in enumerate(conv.slots) for n, kind in zip(pair, (INT, FLOAT))}
+    out: dict[int, Slot] = {}
+    for _b, o in fn.ops():
+        at = mem.resolve(o.args[0], d.get, params) if o.kind == "store" else None
+        if at is None or at[0] != "frame":
+            continue
+        w, v = fn.width(o.args[1]), o.args[1]
+        while isinstance(v, int) and isinstance(d.get(v), Op) and d[v].kind == "trunc":
+            v = d[v].args[0]
+        k, kind = place.get(params.get(v), (None, INT))  # type: ignore[arg-type]
+        if k is None or w not in ((32, 64) if kind == FLOAT else (8, 16, 32, 64)):
+            continue
+        out[k] = Slot(kind, max(w, out[k].width) if k in out else w)
+    return out
+
+
+def _with_held(slots: tuple[Slot, ...], held: dict[int, Slot]) -> tuple[Slot, ...]:
+    out = [*slots, *(Slot(INT, 64) for _k in range(len(slots), max(held, default=-1) + 1))]
+    for k, s in held.items():
+        out[k] = s if k >= len(slots) or s.kind == FLOAT or s.width > out[k].width else out[k]
+    return tuple(out)
+
+
 def _read_as_given(fn: Fn, d: dict, params: dict, o: Op) -> bool:
     """Whether a read of the frame sees what the caller left there: no write to the place, and nothing that may write to
     it, comes before."""
@@ -591,6 +619,7 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
     wanted (D-070): what the source would still have to spell (a local in memory, a read of the machine's environment, a
     value wider than a register inside the body) does not stop them, while anything that leaves them unsure does."""
     env = _environment(fn, conv, abi) if signature_only else set()
+    held = _held_for_handlers(fn, conv) if UNCAUGHT in fn.assumptions else {}
     if not signature_only:
         fn = dp.unordered(dp.divisions(dp.traps(fn)))
     fn = _tidy(expose(fn, conv, callee, result, signature_only), abi)
@@ -616,6 +645,7 @@ def lower(fn: Fn, conv: Convention, abi, callee: CalleeOf, result: Slot | None,
     if unset:
         raise Unset("READS_A_LOCATION_NOBODY_SET", frozenset(o.at for o in unset if o.at), _short(fn, {o.defs[0] for o in unset}))
     if signature_only:
+        slots = _with_held(slots, held)
         try:
             stack = _frame_for_signature(fn, conv, abi)
         except Variadic as e:
