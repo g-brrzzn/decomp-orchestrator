@@ -418,6 +418,29 @@ def _spilled(fn: Fn, conv: Convention, abi, d: dict, params: dict) -> set[int]:
     return out
 
 
+def _read_as_given(fn: Fn, d: dict, params: dict, o: Op) -> bool:
+    """Whether a read of the frame sees what the caller left there: no write to the place, and nothing that may write to
+    it, comes before."""
+    n = fn.width(o.defs[0]) // 8
+    lo = mem.resolve(o.args[0], d.get, params)[1]  # type: ignore[index]
+    writes = {m.after: w for _b, w in fn.ops() for m in w.mem if m.after is not None}
+    merged = {p.id for b in fn.blocks for p in b.phis}
+    for m in o.mem:
+        state = m.before
+        while state in writes:
+            w = writes[state]
+            at = mem.resolve(w.args[0], d.get, params) if w.kind == "store" else None
+            if at is None or at[0] != "frame":
+                return False                     # a call, or a write to who knows where
+            overlaps = at[1] < lo + n and lo < at[1] + fn.width(w.args[1]) // 8
+            if overlaps:
+                return False
+            state = next(x.before for x in w.mem if x.after == state)
+        if state in merged:
+            return False
+    return True
+
+
 def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
     """What a frame left in memory says about the parameters (D-070, D-071, D-073). A read at or above the first stack
     argument, at a fixed place a word apart from it, is the argument there: its position follows the registers' and its
@@ -427,7 +450,8 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
     (STACK_ARGUMENTS). The address of a home slot leaving the function's own reads and writes is how a variable argument
     list is walked (VARIADIC) when every position from that slot on has its entry value spilled to its own home slot, as
     `va_start` needs; any other home slot whose address leaves is a local the compiler placed there. Locals in memory
-    change no parameter."""
+    change no parameter. The compiler may keep something else in an argument's place once it has read it: where the
+    readings of a place disagree, the one that sees what the caller left there tells what the argument is."""
     first = abi.word + abi.home
     d = {v: o for v, (_b, o) in fn.defining().items()}
     params = {v: n for n, v in fn.params}
@@ -440,6 +464,22 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
     home: set[int] = set()
     root: dict[int, int] = {}                    # a home-space address -> the offset of the home slot it was taken of
     stack: dict[int, Slot] = {}
+    reused: dict[int, Slot] = {}                 # a position whose place holds something else later -> the argument
+
+    def read(o: Op) -> Slot:
+        w = fn.width(o.defs[0])
+        floating = any(isinstance(u, Op) and u.kind in FLOATING_OPS for u in uses.get(o.defs[0], ()))
+        if w not in (8, 16, 32, 64) or floating and w not in (32, 64):
+            raise NotReconstructed("STACK_ARGUMENTS")
+        return Slot(FLOAT if floating else INT, w)
+
+    def given(k: int) -> Slot:
+        place = ("frame", first + (k - len(conv.slots)) * abi.word)
+        found = {read(o) for _b, o in fn.ops() if o.kind == "load" and mem.resolve(o.args[0], d.get, params) == place and _read_as_given(fn, d, params, o)}
+        if len(found) != 1:
+            raise NotReconstructed("STACK_ARGUMENTS")
+        return found.pop()
+
     for _b, o in fn.ops():
         if o.kind == FRAME:
             off = int(o.attr("off"))  # type: ignore[call-overload]
@@ -463,19 +503,19 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
             at = mem.resolve(o.args[0], d.get, params)
             if at is None or at[0] != "frame" or at[1] < first:
                 continue
-            if (at[1] - first) % abi.word:
-                raise NotReconstructed("STACK_ARGUMENTS")
             k = len(conv.slots) + (at[1] - first) // abi.word
+            if k in reused:
+                continue
+            if (at[1] - first) % abi.word:
+                reused[k] = given(k)
+                continue
             if o.kind == "store":
                 stack.setdefault(k, Slot(INT, 64))
                 continue
-            w = fn.width(o.defs[0])
-            floating = any(isinstance(u, Op) and u.kind in FLOATING_OPS for u in uses.get(o.defs[0], ()))
-            if w not in (8, 16, 32, 64) or floating and w not in (32, 64):
-                raise NotReconstructed("STACK_ARGUMENTS")
-            slot = Slot(FLOAT if floating else INT, w)
+            slot = read(o)
             if k in stack and stack[k].kind != slot.kind:
-                raise NotReconstructed("STACK_ARGUMENTS")
+                reused[k] = given(k)
+                continue
             stack[k] = Slot(slot.kind, max(slot.width, stack[k].width)) if k in stack else slot
     spilled: set[int] | None = None
     work = list(home)
@@ -504,6 +544,7 @@ def _frame_for_signature(fn: Fn, conv: Convention, abi) -> tuple[Slot, ...]:
                 k = max(0, -(-(root[v] - abi.word) // abi.word))
                 if all(j in spilled for j in range(k, len(conv.slots))):
                     raise Variadic(k)
+    stack |= reused
     top = max(stack, default=len(conv.slots) - 1)
     return tuple(stack.get(k, Slot(INT, 64)) for k in range(len(conv.slots), top + 1))
 

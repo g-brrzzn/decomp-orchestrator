@@ -174,6 +174,27 @@ def test_a_fifth_argument_the_callee_never_reads_is_passed_all_the_same():
     assert x is not None and x.verdict.agree and "(arg1, arg2, arg3, arg4, 9)" in x.unit.text
 
 
+@pytest.mark.parametrize("read_first", [True, False])
+def test_what_is_kept_in_an_arguments_place_once_it_is_read_says_nothing_of_it(read_first):
+    """f(p, b, c, d, e): *p = e, then the place of e holds four flags, set a byte at a time and read as one. Where nothing
+    reads what the caller left there, the place tells nothing, and the function is refused."""
+    from test_kept import program
+
+    place = mem(R.RSP, 40)
+    f = Asm(0x3000)
+    if read_first:
+        f(T.load(R.RAX, place))(T.store(mem(R.RCX), R.RAX))
+    for k in range(4):
+        f(I.create_mem_i32(C.MOV_RM8_IMM8, mem(R.RSP, 40 + k), k))
+    f(I.create_reg_mem(C.MOV_R32_RM32, R.EAX, place))(T.ret())
+    p = program(f, kept=False)
+    s = p.signature(BASE + 0x3000)
+    if read_first:
+        assert [(x.kind, x.width) for x in s.params][4:] == [("i", 64)]
+    else:
+        assert s is None and p.why_unknown(BASE + 0x3000) == "STACK_ARGUMENTS"
+
+
 def test_the_check_sees_what_an_object_holds_when_its_address_is_handed_on():
     """f(n): p = {n, 7}; h(&p). A tree without the store of 7 passes h another object, and is rejected."""
     from recon.core.structuring import ast as A
