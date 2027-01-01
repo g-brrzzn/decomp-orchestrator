@@ -70,6 +70,11 @@ instead of the upstream one's. Give it a `--data` of its own, so that neither it
 the history is of the upstream recipe alone. `lab/recipes/msvc-19.16.27054-o1.json` is the same compiler optimising for
 size (`/O1`).
 
+With it, at `e3be9b4`, 120 functions of each of the five projects (all 66 of zlib), against the same functions compiled for
+speed: 54.2% byte-matched (48.7%), 94.9% with source (96.7%), 70.9% of bytes with source (77.9%). What it showed first was
+in no measurement before: functions compiled for size start at 4 bytes, not 16, and a quarter of them were not found
+(36.3% byte-matched, 73.4% with source).
+
 ### Two sets of projects
 
 The five projects of the measurements below are the ones the engine is developed on: what stops their functions decides
