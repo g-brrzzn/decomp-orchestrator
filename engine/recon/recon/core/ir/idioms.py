@@ -352,6 +352,12 @@ def _biased(m: Match, a: Arg, w: int, k: int) -> Arg | None:
     return None
 
 
+def _mask_of(m: Match, a: Arg) -> Arg | None:
+    """The condition a value is the mask of: all ones when it holds, else zero."""
+    s = m.op(a, "sext")
+    return s.args[0] if s is not None and m.fn.width(s.args[0]) == 1 else None
+
+
 def _small(m: Match, v: int, o: Op) -> Iterator[Hypothesis]:
     w = m.fn.width(v)
     if o.kind == "lshr" and isinstance(o.args[1], Const) and 0 < o.args[1].value < w <= 64 and w >= 8:
@@ -379,15 +385,19 @@ def _small(m: Match, v: int, o: Op) -> Iterator[Hypothesis]:
     # -- a mask made from a condition
     if o.kind == "and":
         for p, q in (o.args, o.args[::-1]):
-            s = m.op(p, "sext")
-            if s is not None and m.fn.width(s.args[0]) == 1:
-                yield Hypothesis("masked-value", v, o.at, ("ite", (s.args[0], q, _c(0, w)), w), ("conditional", "mask"), SMT)
+            if (c := _mask_of(m, p)) is not None:
+                yield Hypothesis("masked-value", v, o.at, ("ite", (c, q, _c(0, w)), w), ("conditional", "mask"), SMT)
+            inverted = m.op(p, "not")
+            if inverted is not None and (c := _mask_of(m, inverted.args[0])) is not None:
+                yield Hypothesis("masked-value", v, o.at, ("ite", (c, _c(0, w), q), w), ("conditional", "mask"), SMT)
     if o.kind == "add" and isinstance(o.args[1], Const):
+        more = o.args[1].value
         a = m.op(o.args[0], "and")
-        if a is not None and isinstance(a.args[1], Const):
-            s = m.op(a.args[0], "sext")
-            if s is not None and m.fn.width(s.args[0]) == 1:
-                yield Hypothesis("chosen-constant", v, o.at, ("ite", (s.args[0], _c(a.args[1].value + o.args[1].value, w), _c(o.args[1].value, w)), w), ("conditional",), SMT)
+        if a is not None and isinstance(a.args[1], Const) and (c := _mask_of(m, a.args[0])) is not None:
+            yield Hypothesis("chosen-constant", v, o.at, ("ite", (c, _c(a.args[1].value + more, w), _c(more, w)), w), ("conditional",), SMT)
+        a = m.op(o.args[0], "ite")               # the mask read as a choice already
+        if a is not None and all(isinstance(x, Const) for x in a.args[1:]):
+            yield Hypothesis("chosen-constant", v, o.at, ("ite", (a.args[0], *(_c(x.value + more, w) for x in a.args[1:])), w), ("conditional",), SMT)
     # -- a range, tested with one comparison
     if o.kind in ("ult", "ule") and isinstance(o.args[1], Const):
         lw = o.args[1].width

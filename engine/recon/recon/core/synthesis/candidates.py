@@ -38,7 +38,8 @@ from recon.core.structuring.rotate import unrotate
 from recon.core.synthesis.verdicts import Verdicts
 
 #: compiler undo that the canonical form takes: the value has one natural reading
-UNDO = frozenset({"unsigned-division", "signed-division", "unsigned-remainder", "signed-remainder", "multiplication"})
+UNDO = frozenset({"unsigned-division", "signed-division", "unsigned-remainder", "signed-remainder", "multiplication",
+                  "masked-value", "chosen-constant"})
 MAX_UNDO = 64
 MAX_FLIPS = 4
 

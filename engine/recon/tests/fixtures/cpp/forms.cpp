@@ -33,3 +33,10 @@ extern "C" __declspec(noinline) Pair* Anchor(const Joint* joint, Pair* out)
     *out = joint->anchor;
     return out;
 }
+
+// written without a branch, by a mask made of the condition (`neg`, `sbb`)
+extern "C" __declspec(noinline) int Chosen(const int* p) { return *p ? 16 : 0; }
+extern "C" __declspec(noinline) int Otherwise(const int* p) { return *p ? 0 : 16; }
+extern "C" __declspec(noinline) int Either(const int* p) { return *p ? 40 : 7; }
+extern "C" __declspec(noinline) const int* Kept(const int* p, const int* q) { return p[1] ? q : 0; }
+extern "C" __declspec(noinline) int Mask(const int* p) { return *p ? -1 : 0; }

@@ -536,8 +536,9 @@ class Builder:
         e = self.expr(a)
         n = self.fn.width(a)
         if n == 1:
-            if sign:
-                raise NotReconstructed("SIGN_EXTENDED_TRUTH_VALUE")
+            if sign:                         # all ones or nothing: a mask no reading of what it is used for took away
+                t = ty.Int(w, True)
+                return A.Choose(e, A.Num((1 << w) - 1, t), A.Num(0, t), t)
             return A.Cast(e, ty.Int(w, True) if w == 32 else ty.BOOL if w == 8 else ty.Int(w, False), True)
         if isinstance(e.type, ty.Bool) and not sign:
             return A.Cast(e, ty.Int(w, w == 32), True)

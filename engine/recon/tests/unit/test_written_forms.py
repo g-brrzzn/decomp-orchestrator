@@ -71,3 +71,12 @@ def test_a_loop_up_to_the_first_zero_is_the_strings_length():
 def test_any_other_loop_stays_a_loop(change):
     text = _length(**change)
     assert "do {" in text and "const char*" not in text
+
+
+@pytest.mark.parametrize("name,written", [("Chosen", "? 16 : 0"), ("Otherwise", "? 0 : 16"), ("Either", "? 40 : 7"), ("Kept", "? arg2 : 0"),
+                                          ("Mask", "? -1 : 0")])
+def test_a_choice_made_with_a_mask_is_written_as_the_choice(name, written, target, done):
+    rows, out = done
+    row = rows[hex(target.s.names[name][0])]
+    text = (out / "out" / row["source"]).read_text() if row.get("source") else ""
+    assert row["state"] in ("BYTE_MATCHED", "COMPILED") and written in text, (row["state"], row["reason"], row.get("refused"), text)
