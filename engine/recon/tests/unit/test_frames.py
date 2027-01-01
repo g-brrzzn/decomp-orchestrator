@@ -23,7 +23,7 @@ HAS_SOURCE = ("BYTE_MATCHED", "COMPILED")
 
 @pytest.fixture(scope="module")
 def target(toolchain, upstream_worktree, tmp_path_factory):
-    return _build(toolchain, upstream_worktree, tmp_path_factory.mktemp("frames"), (SOURCE,), SOURCE)
+    return _build(toolchain, upstream_worktree, tmp_path_factory.mktemp("frames"), (SOURCE, "never.cpp"), SOURCE)
 
 
 @pytest.fixture(scope="module")
@@ -130,6 +130,22 @@ def test_a_jump_through_a_pointer_takes_what_the_calls_through_it_take(target, d
     assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("refused"))
     assert "(arg1);" in (out / "out" / row["source"]).read_text()
     assert rows[hex(target.s.names["Silent"][0])]["reason"] == "INDIRECT_CALL"
+
+
+def test_a_call_that_never_comes_back_leaves_the_result_to_its_caller(target, done, toolchain, upstream_worktree, tmp_path):
+    """`Thrown` has no exit, so its code does not say it returns nothing. Who reads the result of `Option`, which ends in
+    `return Thrown(p);`, is not refused; and once its callers are known, it is the `int` they read."""
+    rows, _out = done
+    at = {name: target.s.names[name][0] for name in ("Option", "UsesOption")}
+    row = rows[hex(at["UsesOption"])]
+    assert row["state"] in HAS_SOURCE, (row["state"], row["reason"], row.get("refused"))
+
+    known = ("--knowledge", str(tmp_path / "known.db"))
+    p, _res = engine(target, toolchain, upstream_worktree, tmp_path, extra=(*known, "--analyse"))
+    assert p.returncode == 0, p.stderr[-2000:]
+    _p, res = engine(target, toolchain, upstream_worktree, tmp_path, functions=[at["Option"]], extra=known)
+    text = (tmp_path / "out" / res["functions"][0]["source"]).read_text()
+    assert re.search(r"^(unsigned )?int Function", text, re.M) and re.search(r"return Function[0-9A-F]+\(arg1\);", text), text
 
 
 def test_a_small_field_returned_as_an_int_is_an_int(target, done):

@@ -268,3 +268,20 @@ extern "C" __declspec(noinline) void Silent(void* p)
 {
     release(p);
 }
+
+extern "C" int Thrown(Pair* p);          // never comes back (never.cpp), which this file does not know
+
+extern "C" __declspec(noinline) int Option(Pair* p, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (p[i].a == 7)
+            return i;
+    }
+    return Thrown(p);
+}
+
+extern "C" __declspec(noinline) int UsesOption(Pair* p, const int* table)
+{
+    p->b = 1;
+    return table[Option(p, 3)];
+}

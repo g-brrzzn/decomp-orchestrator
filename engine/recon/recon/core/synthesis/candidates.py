@@ -24,7 +24,7 @@ from recon.core.inference.dispatch import constants, switches
 from recon.core.inference.locals import objects_of
 from recon.core.inference.signature import INT, Convention, Evidence, NotReconstructed, Signature, Slot
 from recon.core.inference.sites import call_sites, caller_set, computed_width, direct_callees, indirect_signatures, is_variadic  # noqa: F401
-from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape, ir_nodes  # noqa: F401
+from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape, ir_nodes, open_slot  # noqa: F401
 from recon.core.ir import idioms
 from recon.core.ir.model import Arg, Const, Fn, Op
 from recon.core.knowledge import MISSING, wait_for
@@ -175,7 +175,15 @@ class Generator:
             # what the function returns is what the code it jumps to returns, which nothing here shows; handing on the
             # whole location (`return p->f(x);`) leaves nothing out, whatever that is
             return [(Slot(INT, 64), Evidence.AMBIGUOUS), (None, Evidence.AMBIGUOUS)]
-        return sg.results(self.fn, self.p.conv, lambda a: self.reading(a) if isinstance(a, Const) else None, self.p.constant)
+        found = sg.results(self.fn, self.p.conv, lambda a: self.reading(a) if isinstance(a, Const) else None, self.p.constant)
+        only_void = [slot for slot, _why in found] == [None]
+        own = self.p.signature(self.at) if only_void else None
+        left_open = open_slot(own) if own is not None else None
+        if left_open is None:
+            return found
+        # what a callee may have returned, and this function with it: so it does when a caller reads it
+        returning = (left_open, Evidence.AMBIGUOUS)
+        return [returning] if self.p.result_read(self.at, left_open.kind) else [*found, returning]
 
     def _bytes(self, at: int, w: int) -> int | None:
         """What the image has at an address: a jump table lies among code."""

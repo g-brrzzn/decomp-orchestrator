@@ -80,7 +80,7 @@ def _results_used(fn: Fn, conv) -> set[tuple[int, str]]:
     return out
 
 
-def _open_slot(s: Signature) -> Slot | None:
+def open_slot(s: Signature) -> Slot | None:
     """The other result a signature's evidence leaves open: one where it says none, or a wider one."""
     other = dict(s.evidence).get(OR_RESULT if s.result is None else OR_WIDER)
     if other is None:
@@ -139,7 +139,7 @@ class Reading:
             s = Signature((*s.params, *self._passed(t.value)), s.result, s.evidence)
         if s is not None and t.value in self._takes:
             s = Signature(s.params[:self._takes[t.value]], s.result, s.evidence)
-        slot = _open_slot(s) if s is not None else None
+        slot = open_slot(s) if s is not None else None
         if s is None or slot is None:
             return s
         if t.value in self.taken:
@@ -162,7 +162,7 @@ class Reading:
             for o in (*b.ops, b.term):
                 if o.kind in ("call", "tail") and o.at in refused.at and isinstance(o.args[0], Const) and o.args[0].value not in self.taken:
                     s = self.p.callee(o.args[0])
-                    if s is not None and _open_slot(s) is not None:
+                    if s is not None and open_slot(s) is not None:
                         more.add(o.args[0].value)
                 if o.kind == "call" and o.at in short and isinstance(o.args[0], Const) and self.p.declaration(o.args[0].value) is None:
                     at = o.args[0].value
@@ -401,6 +401,11 @@ class Program:
                 return None
             self._callers = {int(c): tuple(v) for c, v in got.items()}
         return self._callers.get(at, ())
+
+    def result_read(self, at: int, kind: str) -> bool:
+        """Whether a caller, as far as they are known, reads what a call of the function at `at` leaves as a result of that kind."""
+        place = self.conv.result(kind)
+        return any(name == place for c in self.callers(at) or () for s in self.sites(c).get(str(at), ()) for name, _w in s["reads"])
 
     # -- signatures ---------------------------------------------------------------------------------
     def signature(self, at: int) -> Signature | None:
@@ -700,9 +705,11 @@ class Program:
             s = resolve(t)
             if s is None:
                 return None
-            slot = _open_slot(s) or (whole if s.result is None and not isinstance(t, Const) else None)
+            slot = open_slot(s) or (whole if s.result is None and not isinstance(t, Const) else None)
             return s if slot is None else _returning(s, slot)
 
+        if result is None and not any(b.term.kind in ("return", "tail") for b in fn.blocks):
+            return ((OR_RESULT, f"{INT}:32"),)       # it never returns, so its code says nothing of what it is declared to return
         if result is None:
             other = next((r for r, _w in sg.results(fn, self.conv, most, self.constant) if r is not None), None)
             return ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else ()
@@ -835,4 +842,4 @@ class Program:
         return tuple(out)
 
 
-__all__ = ["FN_CACHE", "STATS", "Program", "Reading", "ir_nodes"]
+__all__ = ["FN_CACHE", "STATS", "Program", "Reading", "ir_nodes", "open_slot"]
