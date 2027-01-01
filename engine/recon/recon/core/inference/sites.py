@@ -12,7 +12,7 @@ from dataclasses import replace
 from typing import Callable
 
 from recon.core.inference import signature as sg
-from recon.core.inference.signature import INT, Convention, Signature, Slot
+from recon.core.inference.shapes import INT, Convention, Signature, Slot, outgoing
 from recon.core.ir.model import Arg, Const, Fn, Op, Phi
 
 
@@ -335,12 +335,6 @@ VARIADIC = ("variadic", "declared")
 
 def is_variadic(s: Signature | None) -> bool:
     return s is not None and VARIADIC in s.evidence
-
-
-def outgoing(conv: Convention, sp: int, k: int) -> int:
-    """The place in the frame of the argument at position `k`, past the registers, of a call made with the stack pointer at
-    `sp` (before the call): every argument has a word there, the first ones a home the caller only leaves room for."""
-    return sp + 8 * k
 
 
 def stacked(fn: Fn, conv: Convention, o: Op, d: dict) -> list[Slot]:

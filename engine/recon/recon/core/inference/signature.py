@@ -7,67 +7,11 @@ so signatures of callees come from a resolver; without one only the caller's evi
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import Enum
 from typing import Callable, Mapping
 
+from recon.core.inference.shapes import FLOAT, INT, Convention, Evidence, NotReconstructed, Signature, Slot  # noqa: F401
 from recon.core.ir.model import Arg, Const, Fn, Op, Phi
 from recon.core.sem import OPS
-
-
-class Evidence(str, Enum):
-    PROVEN = "PROVEN"
-    CONSTRAINED = "CONSTRAINED"
-    INFERRED = "INFERRED"
-    AMBIGUOUS = "AMBIGUOUS"
-    UNKNOWN = "UNKNOWN"
-
-
-INT, FLOAT = "i", "f"
-
-
-@dataclass(frozen=True, slots=True, order=True)
-class Slot:
-    """One argument or result: integer or floating point, and how many low bits of the location it uses."""
-
-    kind: str
-    width: int
-    #: "signed" or "unsigned" when a declaration says so; code alone never decides it
-    sign: str = ""
-
-
-@dataclass(frozen=True)
-class Signature:
-    params: tuple[Slot, ...]
-    result: Slot | None
-    #: how well each part is supported, in a fixed order
-    evidence: tuple[tuple[str, str], ...] = ()
-
-
-@dataclass(frozen=True)
-class Convention:
-    """Where arguments and results live. `slots`: for each position the integer and the floating-point location."""
-
-    slots: tuple[tuple[str, str], ...]
-    result_int: str
-    result_float: str
-
-    def place(self, k: int, kind: str) -> str:
-        """The location of position `k`; a position past the registers is on the stack, which has none (STACK_ARGUMENTS)."""
-        if k >= len(self.slots):
-            raise NotReconstructed("STACK_ARGUMENTS")
-        return self.slots[k][0 if kind == INT else 1]
-
-    def result(self, kind: str) -> str:
-        return self.result_int if kind == INT else self.result_float
-
-
-class NotReconstructed(ValueError):
-    """The function needs something that is not supported. `code` is fixed text that says nothing about the function."""
-
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
 
 
 CalleeOf = Callable[[Arg], "Signature | None"]   # the target of a call -> its signature, when there is one

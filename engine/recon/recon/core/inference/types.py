@@ -9,9 +9,10 @@ what the accesses show, and a property without evidence stays open (`open_signs`
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterator, Union
+from typing import Iterator
 
-from recon.core.inference.signature import FLOAT, INT, Evidence, NotReconstructed, Signature, Slot
+from recon.core.inference.shapes import (BOOL, FLOAT, INT, VOID, Bool, CType, Evidence, Float, Int, Layout, Member, Named, NotReconstructed, Ptr,  # noqa: F401
+                                         Signature, Slot, Void, signed)
 from recon.core.ir.model import FRAME, Arg, Const, Fn, Op, Phi
 
 #: the weight of a declared sign: more than any count of uses can reach
@@ -20,67 +21,6 @@ DECLARED = 1 << 20
 M64 = (1 << 64) - 1
 #: no member lies this far from the start of its object
 FAR = 1 << 31
-
-
-def signed(v: int, w: int) -> int:
-    return v - (1 << w) if v >> (w - 1) & 1 else v
-
-
-# ---------------------------------------------------------------------------------------- the answer
-
-@dataclass(frozen=True, slots=True)
-class Int:
-    width: int
-    signed: bool
-
-
-@dataclass(frozen=True, slots=True)
-class Float:
-    width: int
-
-
-@dataclass(frozen=True, slots=True)
-class Bool:
-    width: int = 8
-
-
-@dataclass(frozen=True, slots=True)
-class Ptr:
-    to: "CType"
-    width: int = 64
-
-
-@dataclass(frozen=True, slots=True)
-class Named:
-    """A class of the layout, by number."""
-
-    number: int
-    width: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class Void:
-    width: int = 0
-
-
-CType = Union[Int, Float, Bool, Ptr, Named, Void]
-BOOL, VOID = Bool(), Void()
-
-
-@dataclass(frozen=True, slots=True)
-class Member:
-    offset: int
-    type: CType
-    evidence: Evidence = Evidence.CONSTRAINED
-
-
-@dataclass(frozen=True, slots=True)
-class Layout:
-    """A class of which only the accessed members are known. `size`: known when it is the step of a pointer."""
-
-    number: int
-    members: tuple[Member, ...]
-    size: int | None = None
 
 
 # ---------------------------------------------------------------------------------------- variables

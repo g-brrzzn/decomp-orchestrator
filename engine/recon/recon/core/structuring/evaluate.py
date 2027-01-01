@@ -11,9 +11,8 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from recon.core.evaluate import UNDEF, Trapped, UndefinedControl, apply
-from recon.core.inference import types as ty
-from recon.core.inference.signature import Convention, Signature
-from recon.core.inference.sites import outgoing
+from recon.core.inference import shapes as ty
+from recon.core.inference.shapes import Convention, Signature, outgoing
 from recon.core.ir import interp
 from recon.core.ir.model import Fn
 from recon.core.structuring import ast as A

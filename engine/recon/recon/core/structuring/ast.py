@@ -11,7 +11,7 @@ from functools import cache
 from typing import Iterator, Union
 
 from recon.core.canonical import digest
-from recon.core.inference.types import CType
+from recon.core.inference.shapes import CType
 
 
 @dataclass(frozen=True, slots=True)

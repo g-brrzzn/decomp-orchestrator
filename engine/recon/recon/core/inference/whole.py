@@ -228,6 +228,17 @@ class Program:
         if self._store is not None and key is not None and self._store.put(kind, key, value) is False:
             self.stats["redundant"] += 1
 
+    @property
+    def keeps(self) -> bool:
+        return self._store is not None
+
+    def kept(self, kind: str, key: str):
+        """A fact of the search's own kept with the program's, or MISSING."""
+        return self._get(kind, key)
+
+    def keep(self, kind: str, key: str, value) -> None:
+        self._put(kind, key, value)
+
     @contextmanager
     def _unit(self, kind: str, key: str | None) -> Iterator[object]:
         """One unit of work on `key`: yields the fact when another process computed it meanwhile, else MISSING, and the

@@ -72,6 +72,8 @@ SITE_ROOTS = ("recon.core.inference.sites",)
 #: search, the structuring, the emitters, the compiler, the solving and the orchestration import it, not the other way
 #: round, so a change to them writes other source and leaves the facts where they are
 ANALYSIS_ROOTS = ("recon.adapters.skyrim.packfacts",)
+#: the execution check: what it says of a tree stays true until its own code changes
+VERDICT_ROOTS = ("recon.core.structuring.evaluate",)
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -136,6 +138,11 @@ def site_code_digest() -> str:
     return code_digest(files=import_closure(NORMAL_ROOTS + SITE_ROOTS) | set(NORMAL_FILES))
 
 
+def verdict_code_digest() -> str:
+    """Of the code that runs a tree and its normal form, and compares them."""
+    return code_digest(files=import_closure(VERDICT_ROOTS))
+
+
 def analysis_code_digest() -> str:
     """A digest of the code every other fact is derived with: what the pack's facts import, directly or not."""
     return code_digest(files=import_closure(ANALYSIS_ROOTS) | set(NORMAL_FILES))
@@ -145,6 +152,8 @@ def analysis_code_digest() -> str:
 #: itself, and what is read off it
 NORMAL_KINDS = ("normal", "callees", "sites", "callers")
 SITE_KINDS = ("callees", "sites", "callers")
+#: written again when more is known: any other fact stays as it was first found
+REPLACED = ("fixpoint", "verdicts")
 
 
 def namespace(*inputs: object) -> str:
@@ -158,8 +167,9 @@ def namespaces(*inputs: object, extra: tuple = ()) -> dict[str, str]:
     the analysis code. `extra`: what only the other kinds depend on (what is declared of imported functions), so that a
     change of it leaves the normal forms where they are."""
     normal = hashlib.sha256(repr(("normal", normal_code_digest(), *inputs)).encode()).hexdigest()
+    verdicts = hashlib.sha256(repr(("verdicts", verdict_code_digest(), *inputs)).encode()).hexdigest()
     sites = hashlib.sha256(repr(("sites", site_code_digest(), *inputs)).encode()).hexdigest()
-    return {"normal": normal, **dict.fromkeys(SITE_KINDS, sites), "*": namespace(*inputs, *extra)}
+    return {"normal": normal, **dict.fromkeys(SITE_KINDS, sites), "verdicts": verdicts, "*": namespace(*inputs, *extra)}
 
 
 # -- the facts as data ---------------------------------------------------------------------------
@@ -228,7 +238,7 @@ class MemoryStore:
 
     def put(self, kind: str, key: str, value) -> bool:
         """Keep a fact; False when it was there already (another computation got there first)."""
-        if (kind, key) in self.facts and kind != "fixpoint":
+        if (kind, key) in self.facts and kind not in REPLACED:
             return False
         item = ((kind, key), encode(kind, value))
         if self._pending is not None:
@@ -326,7 +336,7 @@ class SqliteStore:
         return MISSING if row is None else decode(kind, row[0])
 
     def put(self, kind: str, key: str, value) -> bool:
-        verb = "INSERT OR REPLACE" if kind == "fixpoint" else "INSERT OR IGNORE"
+        verb = "INSERT OR REPLACE" if kind in REPLACED else "INSERT OR IGNORE"
         with self.transaction():
             n = self.db.execute(f"{verb} INTO facts (ns, kind, key, value) VALUES (?, ?, ?, ?)", (self._ns(kind), kind, key, encode(kind, value))).rowcount
         return n == 1
@@ -396,5 +406,5 @@ def wait_for(store, kind: str, key: str, poll_s: float = 0.2):
         time.sleep(poll_s)
 
 
-__all__ = ["ANALYSIS_CODE", "LEASE_S", "NORMAL_FILES", "NORMAL_KINDS", "NORMAL_ROOTS", "MISSING", "SITE_KINDS", "SITE_ROOTS", "ANALYSIS_ROOTS", "analysis_code_digest",
+__all__ = ["ANALYSIS_CODE", "LEASE_S", "NORMAL_FILES", "NORMAL_KINDS", "NORMAL_ROOTS", "MISSING", "SITE_KINDS", "SITE_ROOTS", "ANALYSIS_ROOTS", "REPLACED", "VERDICT_ROOTS", "analysis_code_digest", "verdict_code_digest",
            "site_code_digest", "MemoryStore", "SqliteStore", "Store", "code_digest", "decode", "encode", "import_closure", "namespace", "namespaces", "normal_code_digest", "signature_data", "signature_of", "wait_for"]

@@ -34,6 +34,7 @@ from recon.core.synthesis.thread import thread_locals
 from recon.core.structuring.build import Builder
 from recon.core.structuring.regions import Style, comparisons, structure
 from recon.core.structuring.rotate import unrotate
+from recon.core.synthesis.verdicts import Verdicts
 
 #: compiler undo that the canonical form takes: the value has one natural reading
 UNDO = frozenset({"unsigned-division", "signed-division", "unsigned-remainder", "signed-remainder", "multiplication"})
@@ -158,6 +159,7 @@ class Generator:
         # the reaches of thread-local variables read as the variables (D-074): `thread`, where the program's image keeps them
         self.thread = getattr(program, "thread", None)
         self.fn = through_slots(thread_locals(program.normal(at), self.thread), program.imported)
+        self.verdicts = Verdicts(program, self.fn)
         #: how its direct calls are read, the same way its own signature was inferred with
         self.reading = program.reading(self.fn)
         self.results = self._results()
@@ -288,8 +290,7 @@ class Generator:
         unit = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
                        imported=lambda at: self.p.imported(at) is not None,
                        inside=lambda at: self.p.image(at, 1) is not None).unit(body, rva)
-        verdict = ev.compare(body, self.fn, self.p.conv, sig, self._called(callees, self.read_as(c)), size_of(t), self.p.image,
-                             objects=objects_of(f))
+        verdict = self.verdicts.of(body, sig, self._called(callees, self.read_as(c)), size_of(t), objects_of(f))
         return Candidate(c, unit, body, body.digest(), verdict, sig,
                          tuple(sorted({*body.assumptions, *([ev.TRUTH] if ev.truths(body) else [])})),
                          tuple(sorted({*self.fn.assumptions, *f.assumptions})), f.history, t)
@@ -359,6 +360,7 @@ class Generator:
         seen: set[str] = set()
         for c in self.choices():
             if c is None:
+                self.verdicts.keep()
                 yield r
                 continue
             try:
@@ -383,6 +385,7 @@ class Generator:
                 continue
             b.spend("candidates")
             r.candidates.append(x)
+        self.verdicts.keep()
         yield r
 
 
