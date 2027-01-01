@@ -56,11 +56,11 @@ class Target:
         self.at = {rva: n for n, (rva, _s) in s.names.items()}
 
 
-def _build(toolchain, worktree, base: Path, sources, targets, declared=None) -> Target:
+def _build(toolchain, worktree, base: Path, sources, targets, declared=None, runtime=()) -> Target:
     sys.path[:0] = [str(worktree / "tools/verifier"), str(worktree / "tools")]
     import synth
 
-    s = synth.build(toolchain.tool, toolchain.flags, base / "build", base / "pack", sources, targets, declared)
+    s = synth.build(toolchain.tool, toolchain.flags, base / "build", base / "pack", sources, targets, declared, runtime)
     return Target(s, base / "build", (base / "pack/image.bin").read_bytes())
 
 

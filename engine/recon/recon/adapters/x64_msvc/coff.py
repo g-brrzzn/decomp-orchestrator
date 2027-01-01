@@ -128,9 +128,12 @@ class Object:
 
 
 def plain(symbol: str) -> str:
-    """The identifier a decorated name is about, without scopes and types."""
+    """The identifier a decorated name is about, without scopes and types; `C::C` for a constructor, `~C` for a destructor."""
     if symbol.startswith("?") and not symbol.startswith("??"):
         return symbol[1:].split("@", 1)[0]
+    if symbol.startswith(("??0", "??1")):
+        name = symbol[3:].split("@", 1)[0]
+        return f"~{name}" if symbol[2] == "1" else f"{name}::{name}"
     return symbol
 
 

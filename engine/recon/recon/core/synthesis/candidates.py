@@ -28,14 +28,16 @@ from recon.core.inference.sites import call_sites, caller_set, computed_width, d
 from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape, ir_nodes, open_slot  # noqa: F401
 from recon.core.ir import idioms
 from recon.core.ir.build import UNCAUGHT
-from recon.core.ir.model import Arg, Const, Fn, Op
+from recon.core.ir.model import HELD, Arg, Const, Fn, Op
 from recon.core.ir.passes import byte_pair, split_pairs
 from recon.core.knowledge import MISSING, wait_for
 from recon.core.structuring import ast as A
+from recon.core.structuring import cleaning
 from recon.core.structuring import evaluate as ev
 from recon.core.synthesis.thread import thread_locals
 from recon.core.structuring.build import Builder
-from recon.core.structuring.catching import tried
+from recon.core.structuring.catching import inside, tried
+from recon.core.structuring.cleaning import States, cleaned, objects
 from recon.core.structuring.regions import Style, comparisons, structure
 from recon.core.structuring.rotate import unrotate
 from recon.core.synthesis.verdicts import Verdicts
@@ -44,6 +46,8 @@ from recon.core.synthesis.verdicts import Verdicts
 UNDO = frozenset({"unsigned-division", "signed-division", "unsigned-remainder", "signed-remainder", "multiplication",
                   "masked-value", "chosen-constant"})
 MAX_UNDO = 64
+#: what the calls that stand for an exception are handed: an object (`cleaning.held`)
+HANDED = Signature((Slot(INT, 64),), None)
 MAX_FLIPS = 4
 
 
@@ -60,6 +64,7 @@ class Choice:
     name_calls: bool = False                     # a call's result among a call's arguments kept in a variable
     float_pairs: bool = False                    # eight bytes only copied, as two floating values
     byte_pairs: bool = False                     # a two-byte constant stored as two bytes
+    plain: bool = False                          # what exceptions clean up left out
     flips: tuple[int, ...] = ()                  # open signs taken the other way, by position
     #: callees read another way: (the callee's place in the order of first call, which of its alternatives)
     callees: tuple[tuple[int, int], ...] = ()
@@ -86,6 +91,8 @@ class Choice:
             out.append("float-pairs")
         if self.byte_pairs:
             out.append("byte-pairs")
+        if self.plain:
+            out.append("cleanups-left-out")
         if self.unrotate != d.unrotate:
             out.append("guarded-do-while")
         if self.undo != d.undo:
@@ -164,19 +171,68 @@ def through_slots(fn: Fn, imported: Callable[[int], Signature | None]) -> Fn:
     return replace(fn, blocks=tuple(blocks)) if changed else fn
 
 
+@dataclass(frozen=True)
+class Destructor:
+    """A destructor the compiler wrote in line: its source, its tree to be run, how many bytes of the object it reaches,
+    and its callees known not to throw."""
+
+    unit: Unit
+    runs: ev.Inline
+    size: int
+    quiet: frozenset[int]
+
+
+def reach(fn: Fn, conv: Convention) -> int:
+    """How many bytes from where its first argument points a function reaches."""
+    first = dict(fn.params).get(conv.slots[0][0])
+    place = {} if first is None else {first: 0}
+    out = 1
+    for b in fn.blocks:
+        for o in b.ops:
+            if o.kind == "add" and o.args[0] in place and isinstance(o.args[1], Const) and not o.args[1].value >> 31:
+                place[o.defs[0]] = place[o.args[0]] + o.args[1].value  # type: ignore[index]
+                out = max(out, place[o.defs[0]] + 1)
+            elif o.kind in ("load", "store") and o.args[0] in place:
+                out = max(out, place[o.args[0]] + fn.width(o.defs[0] if o.kind == "load" else o.args[1]) // 8)  # type: ignore[index]
+    return out
+
+
+def _returning_nothing(body: tuple[A.Stmt, ...]) -> tuple[A.Stmt, ...]:
+    """The statements with what they return only done, when it does anything."""
+    out: list[A.Stmt] = []
+    for s in body:
+        if isinstance(s, A.Return):
+            if s.value is not None and any(isinstance(x, (A.Call, A.CallThrough)) for x in A.walk(s.value)):
+                v = s.value
+                while isinstance(v, (A.Cast, A.Bits)):
+                    v = v.arg
+                out.append(A.Do(v))
+            out.append(A.Return(None))
+        else:
+            out.append(inside(s, _returning_nothing))
+    return tuple(out)
+
+
 class Generator:
     """Candidates of one function."""
 
-    def __init__(self, program: Program, at: int) -> None:
+    def __init__(self, program: Program, at: int, inside: frozenset[int] = frozenset()) -> None:
+        """`inside`: the functions this one is written in line in."""
         self.p = program
         self.at = at
+        self._inside = inside
+        self._destructors: dict[int, Destructor | None] = {}
+        self.inlined: dict[int, Destructor] = {}     # those the tree at hand has as the destructors of its objects
+        self.settled: frozenset[int] = frozenset()   # what it calls only in them, and cannot throw as its state shows
+        self.quiet = program.quiet(at)               # the callees known not to throw
         # the reaches of thread-local variables read as the variables (D-074): `thread`, where the program's image keeps them
         self.thread = getattr(program, "thread", None)
+        #: what its exception states clean up, as the program's image says
+        self.states = getattr(program, "cleanups", lambda at: ())(at)
         normal = program.normal(at)
         if UNCAUGHT in normal.assumptions:       # part of what it does: how it is called, and no source
             raise NotReconstructed("CATCH_BLOCKS_NOT_REPRESENTED")
         self.fn = through_slots(thread_locals(normal, self.thread), program.imported)
-        self.verdicts = Verdicts(program, self.fn)
         #: how its direct calls are read, the same way its own signature was inferred with
         self.reading = program.reading(self.fn)
         self.results = self._results()
@@ -184,11 +240,19 @@ class Generator:
         self._lowered: dict[tuple, tuple[Fn, Signature, dict[int, Signature]]] = {}
         #: the functions it calls, in order of first call, itself left out
         self.targets = tuple(a for a in direct_callees(self.fn) if a != at)
+        bare = self.fn
+        self.fn = cleaning.held(self.fn, self.states, self.p.abi, self.p.conv.slots[0][0])
+        self.verdicts = Verdicts(program, self.fn)
         self._alternatives: list[tuple[Signature, ...]] | None = None
         self.open = 0                            # open signs of the canonical form
         self.compared = 0                        # its comparisons of order
         self.nested = False                      # whether it writes a call among another's arguments
         self.copies = False                      # whether it copies eight bytes from memory to memory
+        if self.fn is not bare:
+            try:
+                self.lowered(Choice())
+            except NotReconstructed:             # it has source only without what exceptions would find in its objects
+                self.fn, self.verdicts = bare, Verdicts(program, bare)
 
     def _results(self) -> list[tuple[Slot | None, Evidence]]:
         exits = [b.term for b in self.fn.blocks if b.term.kind in ("return", "tail")]
@@ -226,8 +290,25 @@ class Generator:
     def alternatives(self) -> list[tuple[Signature, ...]]:
         """For each callee, by place, the other readings of its signature (`Program.alternatives`)."""
         if self._alternatives is None:
-            self._alternatives = [self.p.alternatives(a) for a in self.targets]
+            self._alternatives = [(*alts, *self._given(a, alts)) for a in self.targets for alts in (self.p.alternatives(a),)]
         return self._alternatives
+
+    def _given(self, a: int, others: tuple[Signature, ...]) -> tuple[Signature, ...]:
+        """The callee's signature with the integer arguments every call here sets beyond those it is known to take: one of
+        several functions the linker made one (`operator delete` with a size and without) takes what its callers say."""
+        best = self.p.signature(a)
+        if best is None or is_variadic(best) or self.p.declaration(a) is not None or any(p.kind != INT for p in best.params):
+            return ()
+        sites = [dict(s["set"]) for s in self.p.sites(self.at).get(str(a), [])]
+        params = list(best.params)
+        for place, _f in self.p.conv.slots[len(params):]:
+            widths = [next((x for x in (64, 32) if s.get(place, 0) >= x), 0) for s in sites]
+            if not widths or not all(widths):
+                break
+            params.append(Slot(INT, max(widths)))
+        if len(params) == len(best.params) or any(s.params == tuple(params) for s in others):
+            return ()
+        return (Signature(tuple(params), best.result, (("params", "CALLER"),)),)
 
     def read_as(self, c: Choice) -> dict[int, Signature]:
         """The callees the choice reads another way, by address."""
@@ -272,7 +353,9 @@ class Generator:
             if a == own:
                 s = self.p.signature(self.at)
                 return None if s is None else replace(s, result=result)
-            if isinstance(a, Const) and a.value in other:
+            if a.value == HELD:
+                return HANDED
+            if a.value in other:
                 return other[a.value]
             return self.reading(a)
         f, slots = lw.lower(src, self.p.conv, self.p.abi, callee, result)
@@ -309,21 +392,84 @@ class Generator:
             self.compared = comparisons(body)
             self.nested = builder.nested
         # two candidates are one when their trees are, and the emitter writes them the same way
-        key = digest([body.digest(), "float-pairs"]) if c.float_pairs else body.digest()
+        key = digest([body.digest(), *(f for f in ("float_pairs", "plain") if getattr(c, f))]) if c.float_pairs or c.plain else body.digest()
         if key in seen:
             return None
         seen.add(key)
-        rva = self.at - self.p.base
-        emitter = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
-                          imported=lambda at: self.p.imported(at) is not None,
-                          inside=lambda at: self.p.image(at, 1) is not None, float_pairs=c.float_pairs, quiet=self.p.quiet(self.at))
-        unit = emitter.unit(tried(body), rva)
-        if c == Choice():
-            self.copies = emitter.pairs
-        verdict = self.verdicts.of(body, sig, self._called(callees, self.read_as(c)), size_of(t), objects_of(f))
+        called = self._called(callees, self.read_as(c))
+        verdict = self.verdicts.of(body, sig, called, size_of(t), objects_of(f))
+        unit = self._unit(c, t, body if c.plain else self._with_destructors(body, sig, called, t, f))
         return Candidate(c, unit, body, key, verdict, sig,
                          tuple(sorted({*body.assumptions, *([ev.TRUTH] if ev.truths(body) else [])})),
                          tuple(sorted({*self.fn.assumptions, *f.assumptions})), f.history, t)
+
+    def _unit(self, c: Choice, t: ty.Types, body: A.Body) -> Unit:
+        inline = self.inlined if not c.plain else {}
+        quiet = self.quiet.union(*(d.quiet for d in inline.values()), self.settled if not c.plain else ())
+        rva = self.at - self.p.base
+        emitter = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
+                          imported=lambda at: self.p.imported(at) is not None,
+                          inside=getattr(self.p, "holds", lambda at: self.p.image(at, 1) is not None), float_pairs=c.float_pairs, quiet=quiet,
+                          noexcept=self.fn.noexcept, inline={at: d.unit for at, d in inline.items()},
+                          function=getattr(self.p, "starts", lambda at: False))
+        unit = emitter.unit(tried(cleaning.without_held(body)) if c.plain else cleaned(tried(body), self.states, quiet), rva)
+        if c == Choice():
+            self.copies = emitter.pairs
+        return unit
+
+    def _with_destructors(self, body: A.Body, sig: Signature, called: dict[int, Signature], t: ty.Types, f: Fn) -> A.Body:
+        """The body with calls of the destructors the machine code has in line, as far as running both shows no difference."""
+        self.inlined = {}
+        self.settled = frozenset()
+        quiet = self.quiet.union(*(d.quiet for o in objects(self.states) if (d := self._destructor(o.function)) is not None))
+        for o in objects(self.states, quiet):
+            if cleaning.called(body, o):
+                continue
+            d = self._destructor(o.function)
+            if d is None:
+                continue
+            one = cleaning.whole(body, o, d.size)
+            for read in cleaning.readings(one, o):
+                new = cleaning.folded(one, read)
+                if new is not None and self._same(new, {**self.inlined, o.function: d}, quiet, sig, called, t, f):
+                    body = new
+                    self.inlined[o.function] = d
+                    self.settled |= read.quiet - quiet
+                    break
+        return body
+
+    def _same(self, new: A.Body, inlined: dict[int, Destructor], quiet: frozenset[int], sig: Signature, called: dict[int, Signature], t: ty.Types, f: Fn) -> bool:
+        """Whether a body with calls of these destructors has them all written by the language, and does what the code does."""
+        inline = {at: x.runs for at, x in inlined.items()}
+        # written or not at all: a call left in the tree would be of a function this unit does not declare
+        left = cleaned(new, self.states, quiet)
+        if any(isinstance(x, A.Call) and x.target in inline for s in left.stmts for x in A.walk(s)):
+            return False
+        return ev.compare(new, self.fn, self.p.conv, sig, called, size_of(t), self.p.image, objects=objects_of(f), inline=inline).agree
+
+    def _destructor(self, at: int) -> Destructor | None:
+        """The function at `at` as a destructor written in line, None when it has no source that is known to do the same."""
+        if at not in self._destructors:
+            self._destructors[at] = None
+            if at not in self._inside:
+                try:
+                    self._destructors[at] = Generator(self.p, at, self._inside | {self.at}).as_destructor()
+                except NotReconstructed:
+                    pass
+        return self._destructors[at]
+
+    def as_destructor(self) -> Destructor | None:
+        """This function as the destructor of an object some other makes: of its first and only parameter, returning nothing."""
+        if not self.fn.unwind and not self.fn.noexcept:
+            self.quiet |= frozenset(self.targets)                # one of these could throw only through a handler of its own
+        x = self.make(Choice(), set())
+        if x is None or not x.verdict.agree or len(x.signature.params) != 1 or x.types is None:
+            return None
+        body = replace(x.body, result=ty.VOID, stmts=_returning_nothing(x.body.stmts))
+        f, sig, callees = self.lowered(Choice())
+        runs = ev.Inline(body, sig, self._called(callees), size_of(x.types))
+        body = self._with_destructors(body, replace(sig, result=None), runs.callees, x.types, f)
+        return Destructor(self._unit(Choice(), x.types, body), runs, reach(self.fn, self.p.conv), self.quiet.union(*(d.quiet for d in self.inlined.values())))
 
     def _called(self, callees: dict[int, Signature], other: dict[int, Signature] | None = None) -> dict[int, Signature]:
         """Signatures for every call of the normal form, which may have calls the source-level form dropped."""
@@ -331,7 +477,8 @@ class Generator:
         for b in self.fn.blocks:
             for o in (*b.ops, b.term):
                 if o.kind in ("call", "tail") and isinstance(o.args[0], Const) and o.args[0].value not in out:
-                    s = (other or {}).get(o.args[0].value) or self.reading(o.args[0])
+                    at = o.args[0].value
+                    s = HANDED if at == HELD else (other or {}).get(at) or self.reading(o.args[0])
                     if s is not None:
                         out[o.args[0].value] = s
         return out
@@ -356,6 +503,8 @@ class Generator:
         # form of theirs that compiles to the same code comes first, and it returns what the code says best
         written = [*([replace(base, name_calls=True)] if self.nested else []), *([replace(base, float_pairs=True)] if self.copies else []),
                    *([replace(base, byte_pairs=True)] if any(byte_pair(o) for _b, o in self.fn.ops()) else [])]
+        if self.states or self.fn.noexcept:
+            written.append(replace(base, plain=True))
         yield from single
         yield from written
         last = [*(replace(base, result=k) for k in range(1, len(self.results))), replace(base, keep_reads=True)]
@@ -385,7 +534,7 @@ class Generator:
             for a in single:
                 yield replace(a, callees=x.callees)
         def with_forms(a: Choice, forms: Iterable[Choice]) -> Choice:
-            return replace(a, **{f: any(getattr(x, f) for x in forms) for f in ("name_calls", "float_pairs", "byte_pairs")})
+            return replace(a, **{f: any(getattr(x, f) for x in forms) for f in ("name_calls", "float_pairs", "byte_pairs", "plain")})
         for x in written:                                               # those with the other forms, after all else
             for a in [*styles, *read]:
                 yield with_forms(a, (x,))

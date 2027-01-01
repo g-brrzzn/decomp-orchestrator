@@ -117,6 +117,7 @@ class Call:
     target: int
     args: tuple["Expr", ...]
     type: CType
+    state: int = -1                  # the exception state it is made in, when an exception there cleans something up
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +128,15 @@ class CallThrough:
     args: tuple["Expr", ...]
     type: CType
     site: tuple
+    state: int = -1
+
+
+@dataclass(frozen=True, slots=True)
+class Quiet:
+    """A call made inside a function that may not throw, written in line (`cleaning.py`)."""
+
+    call: "Call | CallThrough"
+    type: CType
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +147,7 @@ class Choose:
     type: CType
 
 
-Expr = Union[Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, Choose]
+Expr = Union[Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, CallThrough, Quiet, Choose]
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +242,19 @@ class Declare:
     value: Expr | None
 
 
-Stmt = Union[Assign, Do, If, Loop, Switch, Halt, Return, Break, Continue, Goto, Label, Declare, "Try", "Throw"]
+@dataclass(frozen=True, slots=True)
+class Scope:
+    """The life of an object of the frame with a destructor (`cleaning.py`): made by `build` (one call handed the object first,
+    or what its constructor does, written in line), or only declared, and destroyed at every way out of `body`. Without a `block` the body goes on to the function's end."""
+
+    offset: int
+    function: int
+    build: tuple["Stmt", ...]
+    body: tuple["Stmt", ...]
+    block: bool
+
+
+Stmt = Union[Assign, Do, If, Loop, Switch, Halt, Return, Break, Continue, Goto, Label, Declare, "Try", "Throw", "Scope"]
 
 
 @dataclass(frozen=True)
@@ -295,10 +317,10 @@ def rebuild(x, f):
     return type(x)(**{fl.name: new.get(fl.name, getattr(x, fl.name)) for fl in fields(x)})
 
 
-EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, CallThrough, Choose)
-STMTS = (Assign, Do, If, Loop, Switch, Arm, Halt, Return, Break, Continue, Goto, Label, Declare, Try, Throw)
+EXPRS = (Local, Num, Unary, Binary, Cast, Field, Index, AddressOf, Global, Object, Inside, Bits, Call, CallThrough, Quiet, Choose)
+STMTS = (Assign, Do, If, Loop, Switch, Arm, Halt, Return, Break, Continue, Goto, Label, Declare, Try, Throw, Scope)
 NODES = EXPRS + STMTS
 KINDS = frozenset(NODES)
 
 __all__ = ["AddressOf", "Arm", "Assign", "Binary", "Bits", "Body", "Break", "Call", "CallThrough", "Cast", "Choose", "Continue", "Declare", "Do", "EXPRS", "Expr", "Field", "Global", "Goto", "Halt", "If", "Index", "Inside",
-           "Label", "Local", "Loop", "NODES", "Num", "Object", "Return", "STMTS", "Stmt", "Switch", "Throw", "Try", "Unary", "data", "parts", "rebuild", "walk"]
+           "Label", "Local", "Loop", "NODES", "Num", "Object", "Quiet", "Return", "STMTS", "Scope", "Stmt", "Switch", "Throw", "Try", "Unary", "data", "parts", "rebuild", "walk"]

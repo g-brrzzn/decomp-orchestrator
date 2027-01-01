@@ -642,12 +642,14 @@ class Builder:
             e = self.expr(a, t)
             args.append(self.converted(e, t))
         r = ty.VOID if s.result is None else self.t.ctype(self.t.slot(key, -1, s.result))
+        s_ = o.attr("state")
+        state = s_ if isinstance(s_, int) and self.fn.cleanups(s_) else -1
         if isinstance(target, Const):
-            return A.Call(target.value, tuple(args), r)
+            return A.Call(target.value, tuple(args), r, state)
         p = self.expr(target)
         if not isinstance(p.type, (ty.Ptr, ty.Int)) or p.type.width != 64:
             raise NotReconstructed("INDIRECT_CALL")
-        return A.CallThrough(p, tuple(args), r, key)
+        return A.CallThrough(p, tuple(args), r, key, state)
 
     def converted(self, e: A.Expr, t: ty.CType) -> A.Expr:
         """The expression where a value of type `t` is expected: integers of one width convert by themselves."""

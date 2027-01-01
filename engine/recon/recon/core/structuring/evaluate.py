@@ -14,7 +14,7 @@ from recon.core.evaluate import UNDEF, Trapped, UndefinedControl, apply
 from recon.core.inference import shapes as ty
 from recon.core.inference.shapes import Convention, Signature, outgoing
 from recon.core.ir import interp
-from recon.core.ir.model import QUESTIONS, Fn
+from recon.core.ir.model import HELD, QUESTIONS, Fn
 from recon.core.structuring import ast as A
 
 M64 = (1 << 64) - 1
@@ -27,6 +27,10 @@ class Rejected(Exception):
 class OutOfSteps(Exception):
     pass
 
+#: where the worlds of both executions have their heap, and the function's frame
+HEAP, SPAN = 0x5000_0000, 0x400
+FRAME = 0x7A3B_5C6D_0008
+
 
 @dataclass
 class Machine:
@@ -37,6 +41,7 @@ class Machine:
     steps: int = 1500
     locals: dict[int, int] = field(default_factory=dict)
     wrapped: int = 0
+    frame: int = FRAME
 
     # -- expressions ----------------------------------------------------------------------------
     def promote(self, v: int, t: ty.CType) -> tuple[int, int, bool]:
@@ -112,7 +117,7 @@ class Machine:
         if isinstance(x, A.Inside):
             return self.value(x.base) + x.offset & M64
         if isinstance(x, A.Object):
-            return FRAME + x.offset & M64
+            return self.frame + x.offset & M64
         if isinstance(x, A.AddressOf):
             return self.address(x.arg)
         if isinstance(x, A.Cast):
@@ -267,8 +272,6 @@ def run(body: A.Body, m: Machine, args: list[int]) -> int | None:
 
 # ---------------------------------------------------------------------------------------- against the IR
 
-HEAP, SPAN = 0x5000_0000, 0x400
-FRAME = 0x7A3B_5C6D_0008
 
 
 def _mix(*xs: int) -> int:
@@ -364,6 +367,9 @@ class World:
         return tuple(sorted((x, v) for x, v in self.memory.items() if any(a <= x < a + n for a, n in self.objects) and v != self.untouched(x)))
 
     def callee(self, target: int, args: tuple[int, ...]) -> int:
+        if target == HELD:                             # nothing runs: only what the object holds is looked at
+            self.trace.append((target, args, (), self.held()))
+            return 0
         self.calls += 1
         if self.calls > 24 * self.room:
             raise OutOfSteps
@@ -396,12 +402,36 @@ def truths(body: A.Body) -> frozenset:
                      if isinstance(x, (A.Call, A.CallThrough)) and isinstance(x.type, ty.Bool))
 
 
+@dataclass(frozen=True, eq=False)
+class Inline:
+    """A function whose own tree runs where the tree calls it: one the machine code has written in line."""
+
+    body: A.Body
+    sig: Signature
+    callees: dict[int, Signature]
+    size: Callable[[ty.CType], int]
+
+
+#: how far below the function's own frame that of a function run in line is
+DEEPER = 0x4000
+
+
 def _end_tree(body: A.Body, seed: int, image, sig: Signature, callees: dict[int, Signature], pointers: frozenset[int], size, objects=(),
-              bits: frozenset = frozenset(), room: int = 1) -> tuple:
+              bits: frozenset = frozenset(), room: int = 1, inline: dict[int, Inline] | None = None) -> tuple:
     w = World(seed, image, room)
     w.objects = objects
 
     def call(target: int, args: tuple[int, ...], site: tuple | None = None) -> int:
+        if inline and site is None and target in inline:
+            f = inline[target]
+            n = Machine(w.read, w.write, lambda t, a, s=None: known(f.callees, t, a, s), f.size, frame=FRAME - DEEPER)
+            n.steps = m.steps
+            run(f.body, n, list(args))
+            m.steps = n.steps
+            return 0
+        return known(callees, target, args, site)
+
+    def known(callees: dict[int, Signature], target: int, args: tuple[int, ...], site: tuple | None) -> int:
         name = target if site is None else site
         r = callees[name].result
         v = w.callee(target, args) & (1 if name in bits else M64)
@@ -530,17 +560,18 @@ NO_END = "no run ended"
 
 
 def compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dict[int, Signature], size, image, seeds: int = 96,
-            objects: tuple[tuple[int, int], ...] = ()) -> Verdict:
+            objects: tuple[tuple[int, int], ...] = (), inline: dict[int, Inline] | None = None) -> Verdict:
     """Whether the tree and the function do the same on `seeds` worlds. `fn`: the normal form before anything source-level was decided.
-    `objects`: the function's own objects, (offset in its frame, bytes); what they hold is compared at every call."""
-    v = _compare(body, fn, conv, sig, callees, size, image, seeds, objects, 1)
+    `objects`: the function's own objects, (offset in its frame, bytes); what they hold is compared at every call.
+    `inline`: the functions the tree calls that the machine code has in line, by address."""
+    v = _compare(body, fn, conv, sig, callees, size, image, seeds, objects, 1, inline)
     if v.complete or v.why != NO_END:
         return v
-    return _compare(body, fn, conv, sig, callees, size, image, min(seeds, LONG_RUNS), objects, MORE_ROOM)
+    return _compare(body, fn, conv, sig, callees, size, image, min(seeds, LONG_RUNS), objects, MORE_ROOM, inline)
 
 
 def _compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: dict[int, Signature], size, image, seeds: int,
-             objects: tuple[tuple[int, int], ...], room: int) -> Verdict:
+             objects: tuple[tuple[int, int], ...], room: int, inline: dict[int, Inline] | None) -> Verdict:
     objects = tuple((FRAME + off, n) for off, n in objects)
     pointers = frozenset(k for k, p in enumerate(body.params) if isinstance(p.type, ty.Ptr))
     bits = truths(body)
@@ -556,21 +587,23 @@ def _compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: di
         if known.ends[seed] is None:
             return Verdict(False, seed, complete, "undefined value reaches a call or the result")
         want, a = known.ends[seed]
-        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects, bits, room)
+        got, b, m = _end_tree(body, seed, image, sig, callees, pointers, size, objects, bits, room, inline)
         wraps += m.wrapped
         if got[0] == "rejected":
             return Verdict(False, seed + 1, complete, got[1], wraps)
         if want[0] == "undefined":
             continue
+        # a destructor run in line is asked nothing about what its object holds while it runs
+        ours, theirs = ([x for x in w.trace if not inline or x[0] != HELD] for w in (a, b))
         if "out" in (want[0], got[0]):
-            n = min(len(a.trace), len(b.trace))
-            if a.trace[:n] != b.trace[:n]:
+            n = min(len(ours), len(theirs))
+            if ours[:n] != theirs[:n]:
                 return Verdict(False, seed + 1, complete, "calls differ", wraps)
             continue
         complete += 1
         if got[0] == "return" and want[0] == "return" and isinstance(body.result, ty.Bool) and want[1] not in (0, 1):
             return Verdict(False, seed + 1, complete, "a truth value that is neither 0 nor 1", wraps)
-        if a.trace != b.trace:
+        if ours != theirs:
             return Verdict(False, seed + 1, complete, "calls differ", wraps)
         if got != want:
             return Verdict(False, seed + 1, complete, "result differs", wraps)
@@ -579,4 +612,4 @@ def _compare(body: A.Body, fn: Fn, conv: Convention, sig: Signature, callees: di
     return Verdict(complete > 0, seeds, complete, "" if complete else NO_END, wraps)
 
 
-__all__ = ["Machine", "OutOfSteps", "Rejected", "TRUTH", "Verdict", "World", "compare", "run", "truths"]
+__all__ = ["Inline", "Machine", "OutOfSteps", "Rejected", "TRUTH", "Verdict", "World", "compare", "run", "truths"]

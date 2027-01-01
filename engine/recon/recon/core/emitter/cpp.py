@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import math
 import struct
-from dataclasses import dataclass
-from typing import Callable
+import re
+from dataclasses import dataclass, field, replace
+from typing import Callable, Iterable
 
 from recon.core.inference import types as ty
 from recon.core.inference.sites import is_variadic
@@ -21,6 +22,9 @@ INTS = {(8, True): "signed char", (8, False): "unsigned char", (16, True): "shor
 LEVEL = {"*": 13, "/": 13, "%": 13, "+": 12, "-": 12, "<<": 11, ">>": 11, "<": 10, "<=": 10, ">": 10, ">=": 10, "==": 9, "!=": 9, "&": 8, "^": 7, "|": 6, "&&": 5, "||": 4}
 UNARY, POSTFIX, PRIMARY, CHOOSE, ASSIGN = 14, 15, 16, 3, 2
 MAX_LAYOUT = 1 << 24
+#: how many bytes of a frame after an object may be there for alignment alone
+PADDING = 16
+CLASS = re.compile(r"\bClass(\d+)\b")
 #: the largest float: a literal above it, though it would round to it, is refused by the compiler (C2177)
 FLOAT_MAX = (2 - 2 ** -23) * 2.0 ** 127
 #: by the width of a character: the function that gives a string's length, and the type its argument has
@@ -36,6 +40,22 @@ class Unit:
     callees: tuple[tuple[str, int], ...]      # (declared name, absolute address)
     globals: tuple[tuple[str, int], ...]
     lines: int
+    parts: Parts | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Parts:
+    """A unit's text before it is put together, for a function that is written inside another's."""
+
+    layouts: tuple[str, ...]
+    declarations: tuple[str, ...]
+    given: tuple[str, str]                    # the type and the name of its first parameter
+    lines: tuple[str, ...]
+
+
+def _renumbered(lines: Iterable[str], by: int) -> list[str]:
+    """Lines of another unit, its classes numbered after this one's."""
+    return [CLASS.sub(lambda m: f"Class{int(m[1]) + by}", x) for x in lines]
 
 
 def type_name(t: ty.CType) -> str:
@@ -77,13 +97,17 @@ def _view(a: str, b: str) -> str:
 
 class Emitter:
     inside: "Callable[[int], bool]" = staticmethod(lambda at: False)
+    function: "Callable[[int], bool]" = staticmethod(lambda at: False)
 
     def __init__(self, types: ty.Types, image_base: int, rva: int, name: str | None = None, prefix: str = "",
                  names: "Callable[[int], str | None]" = lambda at: None, thread_local: "Callable[[int], bool]" = lambda at: False,
                  imported: "Callable[[int], bool]" = lambda at: False, inside: "Callable[[int], bool]" = lambda at: False,
-                 float_pairs: bool = False, quiet: frozenset[int] = frozenset()) -> None:
+                 float_pairs: bool = False, quiet: frozenset[int] = frozenset(), noexcept: bool = False, inline: "dict[int, Unit] | None" = None,
+                 function: "Callable[[int], bool]" = lambda at: False) -> None:
         """`names(address)`: the name a declaration gives a callee, or None for the name made from its address;
-        `quiet`: the callees known not to throw, declared `noexcept`;
+        `quiet`: the callees known not to throw, declared `noexcept`; `noexcept`: whether the function itself is;
+        `function(address)`: whether a function starts there;
+        `inline`: the destructors, by address, whose bodies the function has written in line;
         `thread_local(address)`: whether the object there is a thread-local variable (D-074), declared so;
         `imported(address)`: whether a callee is an import called through its slot, declared `dllimport` with C linkage;
         `inside(address)`: whether it is a place of the image, whose address is written as an object's, not as a number;
@@ -98,6 +122,15 @@ class Emitter:
         self.inside = inside
         self.float_pairs = float_pairs
         self.quiet = quiet
+        self.noexcept = noexcept
+        self.function = function
+        self.called: set[int] = set()                                   # the functions the body calls: declared with what they take
+        self.pointed: dict[int, str] = {}                               # those whose address only is taken -> their names
+        self.inline = inline or {}
+        self.scopes: dict[int, A.Scope] = {}                            # the place of an object with a destructor -> its life
+        self.quiets: dict[tuple[str, str], str] = {}                    # what calls, and may not throw: (result, the rest) -> its name
+        self.classes: dict[str, str] = {}                               # the definition of such an object's class -> its name
+        self.members: list[tuple[str, int]] = []                        # their constructors and destructors, (name, absolute address)
         self.pairs = False                                              # whether a copy was written as one
         self.lengths: dict[int, str] = {}                               # character width -> the length function used
         self.taken: set[str] = set()                                    # the names the body's callees are declared by
@@ -157,7 +190,7 @@ class Emitter:
             # what is left of the frame after it may be padding: one word at most holds one value, else as many as fit
             one = isinstance(to, ty.Void) or x.size <= 8 and not isinstance(to, ty.Named) and x not in self.indexed
             n = (x.size if isinstance(to, ty.Void) else 1) if one else max(1, x.size // self.bytes_of(to))
-            self.objects[x] = (f"local{len(self.objects) + 1}", n)
+            self.objects[x] = (f"local{len(self.objects) + 1}{'.value' if x.offset in self.scopes else ''}", n)
         return self.objects[x]
 
     def bytes_of(self, t: ty.CType) -> int:
@@ -182,12 +215,69 @@ class Emitter:
         """The declarations of the function's own objects, by place in its frame."""
         out = []
         for x, (name, n) in sorted(self.objects.items(), key=lambda kv: kv[0].offset):
-            to = x.type.to if isinstance(x.type, ty.Ptr) else ty.VOID
-            if isinstance(to, ty.Void):
-                out.append(f"    alignas(8) unsigned char {name}[0x{n:X}];")
-            else:
-                out.append(f"    {self.type_name(to)} {name}{f'[{n}]' if n > 1 else ''};")
+            if x.offset not in self.scopes:
+                out.append(f"    {self._object(x, name, n)}")
         return out
+
+    def _object(self, x: A.Object, name: str, n: int) -> str:
+        to = x.type.to if isinstance(x.type, ty.Ptr) else ty.VOID
+        if isinstance(to, ty.Void):
+            return f"alignas(8) unsigned char {name}[0x{n:X}];"
+        return f"{self.type_name(to)} {name}{f'[{n}]' if n > 1 else ''};"
+
+    def made(self, s: A.Scope, depth: int) -> str:
+        """The declaration of an object with a destructor, whose class has what the object is as its only member."""
+        x = next((y for y in A.walk(s) if isinstance(y, A.Object) and y.offset == s.offset), None)
+        if x is None:
+            raise NotReconstructed("OBJECT_NOT_USED")
+        whole, n = self.object(x)
+        to = x.type.to if isinstance(x.type, ty.Ptr) else ty.VOID
+        if isinstance(to, ty.Named) and n > 1 and x not in self.indexed and x.size - self.bytes_of(to) <= PADDING:
+            n = 1                                    # what is left of the frame after it is padding
+            self.objects[x] = (whole, n)
+        name = f"Cleanup{s.function - self.base:X}"
+        # words as a class with members has them: bytes aligned by a word of their own would go elsewhere in the frame
+        lines = [f"long long value[{n // 8}];" if isinstance(to, ty.Void) and n % 8 == 0 else self._object(x, "value", n)]
+        one = s.build[0] if len(s.build) == 1 else None
+        call = one.value if isinstance(one, A.Do) and isinstance(one.value, A.Call) else None
+        if call is not None:                         # its constructor is the function called
+            lines.append(f"@({', '.join(f'{type_name(a.type)} arg{k + 1}' for k, a in enumerate(call.args[1:]))});")
+            args = ", ".join(self.e(a, ASSIGN) for a in call.args[1:])
+        elif s.build:                                # its constructor is written in line: as what it is given to do
+            lines.append("template <class Make> explicit @(Make make) { make(*this); }")
+            self.objects[x] = ("made.value", n)
+            does: list[str] = []
+            self.stmts(s.build, depth + 1, does)
+            self.objects[x] = (whole, n)
+            args = "\n".join(["[&](auto& made) {", *does, "    " * depth + "}"])
+        else:
+            args = ""
+        if s.function in self.inline:
+            p = self.inline[s.function].parts
+            assert p is not None
+            lines += ["~@()", "{", f"    {p.given[0]} {p.given[1]} = reinterpret_cast<{p.given[0]}>(this);", *p.lines, "}"]
+        else:
+            lines.append("~@();")
+        text = "\n".join(f"    {x}" for x in lines)
+        if text not in self.classes:
+            self.classes[text] = name if name not in self.classes.values() else f"{name}_{len(self.classes)}"
+            self.members.append((f"~{self.classes[text]}", s.function))
+            if call is not None:
+                self.members.append((f"{self.classes[text]}::{self.classes[text]}", call.target))
+        return f"{self.classes[text]} {whole.removesuffix('.value')}{f'({args})' if args else ''};"
+
+    def quietly(self, x: A.Call | A.CallThrough) -> str:
+        """The call through a function that may not throw, which the compiler writes in line: one of its own, or where what
+        is called is a value, which an argument would have computed first, one written there."""
+        if isinstance(x, A.CallThrough):
+            return f"[&]() noexcept {{ return {self.e(x)}; }}()"
+        params = ", ".join(f"{type_name(a.type)} arg{k + 1}" for k, a in enumerate(x.args))
+        does = f"({params}) noexcept {{ return {self.callee(x.target)}({', '.join(f'arg{k + 1}' for k in range(len(x.args)))}); }}"
+        name = self.quiets.setdefault((type_name(x.type), does), f"Quiet{len(self.quiets) + 1}")
+        return f"{name}({', '.join(self.e(a, ASSIGN) for a in x.args)})"
+
+    def class_definitions(self) -> list[str]:
+        return [x for text, name in self.classes.items() for x in (f"struct {name} {{", *text.replace("@", name).split("\n"), "};")]
 
     # -- expressions ----------------------------------------------------------------------------
     def e(self, x: A.Expr, level: int = 0) -> str:
@@ -273,6 +363,8 @@ class Emitter:
             # through a function pointer of the type the call site shows
             kind = f"{self.type_name(x.type)} (*)({', '.join(self.type_name(a.type) for a in x.args)})"
             return f"reinterpret_cast<{kind}>({self.e(x.pointer)})({', '.join(self.e(a, ASSIGN) for a in x.args)})", POSTFIX
+        if isinstance(x, A.Quiet):
+            return self.quietly(x.call), POSTFIX
         if isinstance(x, A.Choose):
             return f"{self.e(x.cond, CHOOSE + 1)} ? {self.e(x.yes, CHOOSE)} : {self.e(x.no, CHOOSE)}", CHOOSE
         raise AssertionError(x)
@@ -289,6 +381,10 @@ class Emitter:
         if isinstance(t, ty.Float):
             s = float_text(x.value, t.width)
             return s, UNARY if s[0] == "-" else PRIMARY
+        if isinstance(t, (ty.Ptr, ty.Int)) and t.width == 64 and self.function(x.value) and x.value not in self.called:
+            # a function's own name, so that a call through what holds it may be made straight to it
+            name = self.pointed.setdefault(x.value, f"Function{x.value - self.base:X}")
+            return f"reinterpret_cast<{self.type_name(t)}>({name})", POSTFIX
         if isinstance(t, (ty.Ptr, ty.Int)) and t.width == 64 and x.value and self.inside(x.value):
             name, known = self.globals.setdefault(x.value, (f"g_data{x.value - self.base:X}", None))
             return f"reinterpret_cast<{self.type_name(t)}>({'' if known is None else '&'}{name})", POSTFIX
@@ -418,6 +514,11 @@ class Emitter:
                 out.append(pad + "} catch (...) {")
                 self.stmts(s.handler, depth + 1, out)
                 out.append(pad + "}")
+            elif isinstance(s, A.Scope):
+                inner = pad + "    " if s.block else pad
+                out += [pad + "{"] * s.block + [inner + self.made(s, depth + s.block)]
+                self.stmts(s.body, depth + s.block, out)
+                out += [pad + "}"] * s.block
             elif isinstance(s, A.Throw):
                 out.append(pad + "throw;")
             elif isinstance(s, A.Loop):
@@ -509,13 +610,16 @@ class Emitter:
     def unit(self, body: A.Body, rva: int) -> Unit:
         self.own = self.base + rva
         self.name_locals(body)
+        self.scopes = {x.offset: x for s in body.stmts for x in A.walk(s) if isinstance(x, A.Scope)}
         self.noreturn = self._never_return(body.stmts)
+        self.called = {self.own, *(x.target for s in body.stmts for x in A.walk(s) if isinstance(x, A.Call)),
+                       *(a for u in self.inline.values() for _n, a in u.callees)}
         self.indexed = {x.base for s in body.stmts for x in A.walk(s) if isinstance(x, A.Index) and x.index is not None and isinstance(x.base, A.Object)}
         self.taken = {self.names(x.target) for s in body.stmts for x in A.walk(s) if isinstance(x, A.Call)} - {None}  # type: ignore[assignment]
         lines: list[str] = []
         self.stmts(body.stmts[:-1] if body.stmts and body.stmts[-1] == A.Return(None) else body.stmts, 1, lines)
         lines = self.own_objects() + lines
-        head = f"{type_name(body.result)} {self.name}({', '.join(f'{type_name(p.type)} {self.local(p)}' for p in body.params)})"
+        head = f"{type_name(body.result)} {self.name}({', '.join(f'{type_name(p.type)} {self.local(p)}' for p in body.params)}){' noexcept' if self.noexcept else ''}"
         roots: list[ty.CType] = [body.result, *(p.type for p in body.params)]
         decls: list[str] = []
         for at, name in sorted(self.callees.items()):
@@ -530,6 +634,7 @@ class Emitter:
             if at in self.noreturn:
                 link = 'extern "C" __declspec(dllimport noreturn) ' if self.imported(at) else "__declspec(noreturn) "
             decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))}{''.join(more)}){' noexcept' if at in self.quiet else ''};")
+        decls += [f"void {name}(){' noexcept' if at in self.quiet else ''};" for at, name in sorted(self.pointed.items())]
         decls += self.length_declarations()
         if self.float_pairs and self.pairs:
             decls.append("struct FloatPair { float x, y; };")
@@ -550,14 +655,28 @@ class Emitter:
         for a, b in sorted(self.views):
             decls.append(f"static inline {b} {_view(a, b)}({a} value) {{ union {{ {a} from; {b} to; }} bits; bits.from = value; return bits.to; }}")
         text = self.layouts(roots)
+        decls += [f"static __forceinline {r} {name}{does}" for (r, does), name in self.quiets.items()]
+        own = Parts(tuple(text), tuple(decls), (type_name(body.params[0].type), self.local(body.params[0])) if body.params else ("", ""), tuple(lines))
+        defined = self.class_definitions()
+        more: dict[str, int] = {}
+        for at in sorted({x.function for x in self.scopes.values()} & set(self.inline)):
+            u = self.inline[at]
+            assert u.parts is not None
+            by = max((int(m) for x in (*text, *defined) for m in CLASS.findall(x)), default=0)
+            text += _renumbered(u.parts.layouts, by)
+            decls += [x for x in _renumbered(u.parts.declarations, by) if x not in decls]
+            body_of = set(u.parts.lines) | {f"    {u.parts.given[0]} {u.parts.given[1]} = reinterpret_cast<{u.parts.given[0]}>(this);"}
+            defined = [_renumbered([x], by)[0] if x.startswith("    ") and x[4:] in body_of else x for x in defined]
+            more |= {**dict(u.callees), **dict(u.globals)}
         if text:
             text.append("")
-        text += decls
-        if decls:
+        text += decls + defined
+        if decls or self.classes:
             text.append("")
         text += [head, "{", *lines, "}"]
-        return Unit("\n".join(text) + "\n", self.name, tuple((n, a) for a, n in sorted(self.callees.items()) if a != self.own),
-                    tuple((n, a) for a, (n, _t) in sorted(self.globals.items())), len(lines))
+        callees = dict([*((n, a) for a, n in sorted(self.callees.items()) if a != self.own), *((n, a) for a, n in sorted(self.pointed.items())), *self.members])
+        return Unit("\n".join(text) + "\n", self.name, tuple({**more, **callees}.items()),
+                    tuple((n, a) for a, (n, _t) in sorted(self.globals.items())), len(lines), own)
 
 
 __all__ = ["Emitter", "Unit", "float_text", "type_name"]

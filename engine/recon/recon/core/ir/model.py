@@ -33,6 +33,9 @@ CAUGHT = 0xFFFF_FFFF_CA7C_0000
 #: the same where the compiler found that nothing in the try block throws: no call follows that the question is about
 UNTHROWN = CAUGHT + 1
 QUESTIONS = frozenset({CAUGHT, UNTHROWN})
+#: nothing happens there, but an exception would hand an object of the frame to its destructor: a call of this, handed the
+#: object, says that what the object holds matters (`structuring/cleaning.py`)
+HELD = CAUGHT + 2
 EFFECTS: dict[str, int | None] = {"load": 1, "store": 2, "blockcopy": 4, "blockfill": 4, "fence": 0, "trap": 1, "call": None}
 #: terminators: kind -> (number of arguments, number of targets), None when it varies
 TERMS: dict[str, tuple[int | None, int | None]] = {

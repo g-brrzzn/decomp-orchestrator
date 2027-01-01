@@ -779,3 +779,30 @@ Of the 108 functions of yaml-cpp with a try block, every one has a single `catch
 
 A store of a two-byte constant is also offered as two stores of one byte: the compiler joins neighbouring byte fields into
 one store, and writes a two-byte constant of the source another way.
+
+## D-078 · 2027-01-01 · What an exception cleans up is written as objects with destructors, and calls that may not throw
+Until now a function with cleanups had source that did the same when nothing was thrown and left out the rest: 85 of the 2,486
+functions sampled in the studied projects, none of them byte-matched. This is the stand-in classes D-058 left waiting.
+
+- **What is read.** Each exception state's action is a small function of the image. Two kinds are understood: the one that
+  ends the program, and the one that hands an object of the frame to its destructor. Anything else stays left out.
+- **Objects.** An object becomes one of a class named by its destructor's address (`Cleanup1F70`), with what the object is as
+  its only member. The function called to make it is its constructor; where the constructor was written in line, what it did
+  is given to it as a lambda. It is written so only when every way out of its life destroys it, last; otherwise the tree stays.
+- **Destructors written in line.** The statements after the object's last use that concern only the object are a guess at the
+  destructor. They are replaced with a call of the destructor the exception data names, whose own source is run in its place,
+  and the guess is kept only when the 96 executions still agree. The class then has that source as its destructor.
+- **Checked where it stands.** Such a unit defines a destructor the image has on its own too. A byte match needs the
+  comparator to pass both, the function and every destructor at its own address (`DESTRUCTOR_DIFFERS` otherwise).
+- **What the object holds** at a call matters even where the way without exceptions never reads it. A call that stands for
+  nothing (`HELD`) is put before each such call, so that no transformation drops the writes; the emitter leaves it out.
+- **Calls that may not throw.** A call in a state that ends the program is written through a `noexcept` function in line. The
+  address map names a state only before a call that may throw, so the calls after it in the same state are of functions
+  declared `noexcept`. A function whose data says no exception leaves it is itself `noexcept`, as D-059 has for members.
+- **The form without cleanups is still offered**, among the single changes, so nothing that compiled before is out of reach.
+
+Three smaller readings came with it: a callee the linker made of several functions (`operator delete` with and without a size)
+may take the arguments every call of this function sets; an address in memory the loader zeroes is an object's, not a number;
+and a function whose address is taken is named, so that the compiler may call it directly.
+
+Not represented yet: guarded `static` variables, members cleaned up inside a constructor, and returned objects with a flag.

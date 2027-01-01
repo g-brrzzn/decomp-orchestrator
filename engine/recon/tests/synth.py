@@ -15,6 +15,10 @@ from pathlib import Path
 FIXTURES = Path(__file__).parent / "fixtures" / "cpp"
 
 
+#: the size of an import's thunk, one jump through its slot
+THUNK = 6
+
+
 @dataclass
 class Synthetic:
     pack: Path                           # what the engine gets
@@ -25,8 +29,9 @@ class Synthetic:
 
 
 def build(tool, flags: list[str], work: Path, out: Path, sources=("targets.cpp", "callees.cpp"), targets: str = "targets.cpp",
-          declared: dict | None = None) -> Synthetic:
-    """`declared`: plain name -> (params, result), each slot [kind, width, sign]: what a header says of a function."""
+          declared: dict | None = None, runtime: tuple[str, ...] = ()) -> Synthetic:
+    """`declared`: plain name -> (params, result), each slot [kind, width, sign]: what a header says of a function.
+    `runtime`: names the image imports from the compiler's runtime, each through a thunk of its own."""
     work.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     for s in sources:
@@ -34,8 +39,13 @@ def build(tool, flags: list[str], work: Path, out: Path, sources=("targets.cpp",
     (work / "runtime.cpp").write_text('extern "C" int _fltused = 0;\n')
     tool.run("cl", [*flags, *sources, "runtime.cpp"], work)
     objs = [s.replace(".cpp", ".obj") for s in (*sources, "runtime.cpp")]
+    libs = []
+    if runtime:
+        (work / "vcruntime140.def").write_text("LIBRARY vcruntime140\nEXPORTS\n" + "".join(f"    {n}\n" for n in runtime))
+        tool.run("link", ["/LIB", "/nologo", "/DEF:vcruntime140.def", "/OUT:vcruntime140.lib", "/MACHINE:X64"], work)
+        libs = ["vcruntime140.lib"]
     tool.run("link", ["/nologo", "/DLL", "/NOENTRY", "/NODEFAULTLIB", "/OPT:NOREF", "/OPT:NOICF", "/INCREMENTAL:NO", "/MACHINE:X64", "/Brepro",
-                      "/MAP:image.map", "/OUT:image.dll", *objs], work)
+                      "/MAP:image.map", "/OUT:image.dll", *objs, *libs], work)
     blob = (work / "image.dll").read_bytes()
     starts: list[tuple[int, str, str]] = []
     data: dict[str, int] = {}
@@ -56,7 +66,9 @@ def build(tool, flags: list[str], work: Path, out: Path, sources=("targets.cpp",
     fns = []
     decls = []
     for rva, name, obj in starts:
-        size = sizes[name]
+        if name.startswith("?dtor$"):
+            continue                                 # a cleanup of a function, which its exception data names, not a function
+        size = THUNK if name in runtime else sizes[name]
         plain = re.match(r"\?(\w+)@@", name)
         fns.append((rva, size))
         if obj == targets.replace(".cpp", ".obj"):

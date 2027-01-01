@@ -48,7 +48,7 @@ def _flat(body: tuple[A.Stmt, ...]) -> tuple[A.Stmt, ...]:
     """With every question as `if (asked) { handler; halt }`: the way without an exception follows it, which its end allows."""
     out: list[A.Stmt] = []
     for s in body:
-        s = _inside(s, _flat)
+        s = inside(s, _flat)
         if isinstance(s, A.If) and _asked(s.cond) is not None:
             yes, no = bool(_answer(s.cond, 1)), bool(_answer(s.cond, 0))
             handler, rest = (s.then, s.other) if yes else (s.other, s.then)
@@ -60,7 +60,7 @@ def _flat(body: tuple[A.Stmt, ...]) -> tuple[A.Stmt, ...]:
     return tuple(out)
 
 
-def _inside(s: A.Stmt, f) -> A.Stmt:
+def inside(s: A.Stmt, f) -> A.Stmt:
     """The statement with `f` applied to each list of statements directly inside it."""
     if isinstance(s, A.Switch):
         return replace(s, arms=tuple(replace(a, body=f(a.body)) for a in s.arms))
@@ -68,7 +68,7 @@ def _inside(s: A.Stmt, f) -> A.Stmt:
     return replace(s, **new) if new else s
 
 
-def _lists(s: A.Stmt) -> list[tuple[A.Stmt, ...]]:
+def lists(s: A.Stmt) -> list[tuple[A.Stmt, ...]]:
     return [a.body for a in s.arms] if isinstance(s, A.Switch) else [getattr(s, n.name) for n in fields(s) if n.name in LISTS]
 
 
@@ -90,7 +90,7 @@ def _covered(body: tuple[A.Stmt, ...], asked: bool) -> tuple[tuple[A.Stmt, ...],
         if _handler(s) is not None:
             asked = True
             continue
-        inner = _lists(s)
+        inner = lists(s)
         if not inner:
             own(_calls(s))
             out.append(s)
@@ -99,7 +99,7 @@ def _covered(body: tuple[A.Stmt, ...], asked: bool) -> tuple[tuple[A.Stmt, ...],
             # its condition is met again after the body: whatever is asked inside is for a call inside
             if s.cond is not None and _calls(s.cond):
                 raise NotReconstructed(REFUSED)
-            s = _inside(s, lambda b: _covered(b, False)[0])
+            s = inside(s, lambda b: _covered(b, False)[0])
             asked = False
         else:
             own(_calls(s.cond))  # type: ignore[union-attr]
@@ -109,7 +109,7 @@ def _covered(body: tuple[A.Stmt, ...], asked: bool) -> tuple[tuple[A.Stmt, ...],
                 new, left = _covered(b, first)
                 ends.append(left)
                 return new
-            s = _inside(s, one)
+            s = inside(s, one)
             asked = all(ends)
         out.append(s)
     return tuple(out), asked
@@ -124,8 +124,8 @@ def _tried(body: tuple[A.Stmt, ...], handler: tuple[A.Stmt, ...]) -> tuple[A.Stm
     at = [k for k, s in enumerate(body) if _asked(s) is not None]
     if len(at) == 1 and _handler(body[at[0]]) is None:
         s = body[at[0]]
-        if sum(any(_asked(x) is not None for x in b) for b in _lists(s)) == 1:
-            new = _inside(s, lambda b: _tried(b, handler) if any(_asked(x) is not None for x in b) else b)
+        if sum(any(_asked(x) is not None for x in b) for b in lists(s)) == 1:
+            new = inside(s, lambda b: _tried(b, handler) if any(_asked(x) is not None for x in b) else b)
             return (*body[:at[0]], new, *body[at[0] + 1:])
     first, end = at[0], at[-1] + 1
     if _asked(body[first]) == CAUGHT:
@@ -142,18 +142,18 @@ def _tried(body: tuple[A.Stmt, ...], handler: tuple[A.Stmt, ...]) -> tuple[A.Stm
         raise NotReconstructed(REFUSED)                  # no way into a try block but its start
     # a variable made in the block and used in the handler or after it is made before it
     wanted = set().union(*map(_locals, (*handler, *body[end:])))
-    before, inside = [], []
+    before, held = [], []
     for s in block:
         if isinstance(s, A.Declare) and s.var.id in wanted:
             before.append(A.Declare(s.var, None))
             if s.value is not None:
-                inside.append(A.Assign(s.var, s.value))
+                held.append(A.Assign(s.var, s.value))
         else:
-            inside.append(s)
-    made = {x.var.id for s in inside for x in A.walk(s) if isinstance(x, A.Declare)}
+            held.append(s)
+    made = {x.var.id for s in held for x in A.walk(s) if isinstance(x, A.Declare)}
     if made & wanted:
         raise NotReconstructed(REFUSED)
-    return (*body[:first], *before, A.Try(tuple(inside), (*handler, A.Throw())), *body[end:])
+    return (*body[:first], *before, A.Try(tuple(held), (*handler, A.Throw())), *body[end:])
 
 
 def tried(body: A.Body) -> A.Body:
@@ -167,4 +167,4 @@ def tried(body: A.Body) -> A.Body:
     return replace(body, stmts=_tried(stmts, handlers.pop() or ()))
 
 
-__all__ = ["tried"]
+__all__ = ["inside", "lists", "tried"]

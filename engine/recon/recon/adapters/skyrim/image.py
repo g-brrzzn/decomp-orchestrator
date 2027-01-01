@@ -130,10 +130,10 @@ class PinnedImage:
             from recon.adapters.x64_msvc.imports import import_slots
             self._imports = {at: i.name for at, i in import_slots(self.pe.blob, self.read).items() if i.name}
         try:
-            code = self.read(rva, 7)
+            k = 1 if self.read(rva, 1) == b"\x48" else 0
+            code = self.read(rva, k + 6)
         except ValueError:
             return None
-        k = 1 if code[0] == 0x48 else 0
         if code[k:k + 2] != bytes((0xFF, 0x25)):
             return None
         return self._imports.get(rva + k + 6 + int.from_bytes(code[k + 2:k + 6], "little", signed=True))

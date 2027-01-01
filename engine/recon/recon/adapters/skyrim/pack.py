@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from recon.adapters.skyrim.cleanups import cleanups, nothrow
 from recon.adapters.skyrim.packfacts import SCN_MEM_EXECUTE, SCN_MEM_WRITE, PackFacts  # noqa: F401
 from recon.adapters.skyrim.verify import PASS, Verifier
 from recon.adapters.x64_msvc import coff
@@ -23,6 +24,10 @@ from recon.core.synthesis.candidates import Candidate
 from recon.core.synthesis.thread import ThreadLocals
 
 
+#: the function is the target's, and a destructor its unit defines is not the one the image has
+DESTRUCTOR = "DESTRUCTOR_DIFFERS"
+
+
 class Pack(PackFacts):
     """A pack: its image's facts (`PackFacts`), the candidates of whose functions are compiled and verified here."""
 
@@ -34,11 +39,25 @@ class Pack(PackFacts):
             template = None
         return thread_locals(template, self.image.image_base)
 
+    def holds(self, at: int) -> bool:
+        """Whether the address is a place in a section of the image, whether the file has its bytes or the loader zeroes them."""
+        try:
+            self.image.pe.section_for(at - self.image.image_base)
+        except self.image.up.pecoff.Reject:
+            return False
+        return True
+
     def program(self) -> Program:
         """The facts' program, with where the image keeps its thread-local variables for the source it writes (`thread`):
         none of the facts depends on it."""
         p = super().program()
         p.thread = self.thread_locals()  # type: ignore[attr-defined]
+        base = self.image.image_base
+        p.cleanups = lambda at: cleanups(self.image, at - base)  # type: ignore[attr-defined]
+        quiet = p.quiet
+        p.quiet = lambda at: quiet(at) | {base + r for r in nothrow(self.image, at - base, at - base + self.size.get(at - base, 0))}
+        p.starts = lambda at: at - base in self.size  # type: ignore[attr-defined]
+        p.holds = self.holds  # type: ignore[attr-defined]
         return p
 
 
@@ -114,13 +133,25 @@ class Workshop:
                 symbols[r.symbol] = (at, self.pack.size.get(at))
         # what the object's other sections reference: the handlers of exceptions and what they call, the runtime's among them
         names = {n: a - self.pack.image.image_base for n, a in c.unit.callees}
+        defined = {}                                 # the destructors the unit defines, which the image has on their own too
         for s in coff.Object(x.object).symbols.values():
-            if s.section == 0 and s.name not in symbols:
-                at = names.get(coff.plain(s.name), self.pack.runtime(s.name))
-                if at is not None:
-                    symbols[s.name] = (at, self.pack.size.get(at))
-        self.report = self.verifier.verify(self.rva, self.pack.size[self.rva], x.function.symbol, x.source.encode("ascii"), x.object, symbols)
-        return self.report["result"] == "pass" and self.report["reason"] == PASS, str(self.report["reason"])
+            if s.name in symbols and s.section == 0 or not s.name.startswith("?") and s.section:
+                continue
+            at = names.get(coff.plain(s.name)) if s.section else names.get(coff.plain(s.name), self.pack.runtime(s.name))
+            if at is not None:
+                symbols[s.name] = (at, self.pack.size.get(at))
+                if s.section and coff.plain(s.name).startswith("~"):
+                    defined[s.name] = at
+        for name, at in ((x.function.symbol, self.rva), *sorted(defined.items())):
+            size = self.pack.extent(at)
+            if size is None:
+                return False, DESTRUCTOR
+            report = self.verifier.verify(at, size, name, x.source.encode("ascii"), x.object, {n: v for n, v in symbols.items() if n != name})
+            if at == self.rva:
+                self.report = report
+            if report["result"] != "pass" or report["reason"] != PASS:
+                return False, str(report["reason"]) if at == self.rva else DESTRUCTOR
+        return True, PASS
 
 
 def reconstruct(pack: Pack, rva: int, tool: Toolchain, flags: list[str], verifier: Verifier, work: Path, budget: bg.Budget | None = None,

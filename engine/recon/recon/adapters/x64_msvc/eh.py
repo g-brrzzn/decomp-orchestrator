@@ -89,6 +89,16 @@ def _try_block(read: Reader, at: int, states: int) -> Try:
     return Try(low, high, handler, n == 1 and kind == 0 and held == 0)
 
 
+def establisher(info: UnwindInfo) -> int:
+    """How far below the function's own frame the establisher frame is: the stack pointer once the frame register is set up,
+    or after the prologue."""
+    if info.codes is None:
+        raise EhError(NOT_UNDERSTOOD)
+    steps = sorted(info.codes, key=lambda c: c.offset)
+    sets = [c.offset for c in steps if c.sets_frame]
+    return sum(c.alloc for c in steps if not sets or c.offset <= sets[0])
+
+
 def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int, calls: list[tuple[int, int]],
               rethrower: Callable[[int], Fn | None] = lambda at: None) -> Unwinding | None:
     """The unwinding of a function, None when it has no handler. `calls`: where each of its calls is and returns to.
@@ -104,12 +114,7 @@ def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int
         raise EhError("asynchronous-exceptions-not-represented")
     if f.specification or f.flags & ~(EHS | NOEXCEPT):
         raise EhError("exception-specification-not-represented")
-    # the establisher frame: the stack pointer once the frame register is set up, or after the prologue
-    steps = sorted(info.codes or (), key=lambda c: c.offset)
-    if info.codes is None:
-        raise EhError(NOT_UNDERSTOOD)
-    sets = [c.offset for c in steps if c.sets_frame]
-    depth = sum(c.alloc for c in steps if not sets or c.offset <= sets[0])
+    depth = establisher(info)
     states = list(f.states)
     for t in f.tries:                        # an exception in the block runs the handler, which reads the frame
         to, action = states[t.low]
