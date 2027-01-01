@@ -5569,6 +5569,457 @@
      }
     }
    }
+  },
+  {
+   "measured": "2026-12-31 21:37",
+   "engine": "b717ef5",
+   "label": "a call that never comes back says nothing of its result",
+   "set": "tuned",
+   "functions_from": "image",
+   "projects": {
+    "zlib": {
+     "functions": 66,
+     "bytes": 28239,
+     "matched": 17,
+     "matched_bytes": 360,
+     "source": 62,
+     "source_bytes": 14416,
+     "worker_s": 377,
+     "void_lost": 0,
+     "void_known": 0,
+     "params_more": 0,
+     "params_known": 0,
+     "sizes": {
+      "1-32": [
+       14,
+       14,
+       14
+      ],
+      "33-128": [
+       18,
+       3,
+       18
+      ],
+      "129-512": [
+       23,
+       0,
+       23
+      ],
+      "513+": [
+       11,
+       0,
+       7
+      ]
+     },
+     "matched_marks": "3030a287 343d4758 10da908e 8c5514c2 916bec95 aa7d2761 9be3307c 3e8d5f02 78e49834 487c0d9c 466375ef 6c397da9 f6f7264a 791bbb60 e19a5d01 9d53f35f a034c0a6",
+     "near": {
+      "17+": 34,
+      "5-16": 11
+     },
+     "none": {
+      "READS_A_LOCATION_NOBODY_SET": 2,
+      "EXIT_SWITCH": 2
+     }
+    },
+    "lua": {
+     "functions": 348,
+     "bytes": 68657,
+     "matched": 121,
+     "matched_bytes": 7696,
+     "source": 337,
+     "source_bytes": 50951,
+     "worker_s": 1377,
+     "void_lost": 0,
+     "void_known": 0,
+     "params_more": 0,
+     "params_known": 0,
+     "sizes": {
+      "1-32": [
+       51,
+       46,
+       49
+      ],
+      "33-128": [
+       158,
+       62,
+       158
+      ],
+      "129-512": [
+       120,
+       12,
+       115
+      ],
+      "513+": [
+       19,
+       1,
+       15
+      ]
+     },
+     "matched_marks": "fd4fe44d 4f6f6680 6bcbd642 6c5e566d 52ccfe20 d5fa6052 2d62f4ea b6c54ce7 37496ab6 63654149 11fe3fa5 ac51594a be89bdb4 f3cebfaf 4b3534c4 66244810 d14bf288 8d1765ac 12390e21 88fd8e5b eadb8fc6 959b107d d279b832 f09c4455 a2ffcbd4 1360bf55 3fe00b78 a0c9cbce 46e51b1f 87c15971 636813f1 e87f2b6e 75c7740f 1612fbf6 39f54861 4d54e157 c18b8995 26660411 9403af91 1505f635 a8f73022 4e2ff9cc d2e0b4d3 61389162 e86a3b98 dcaed9bc 205e234f 389f6183 e4361a65 341beea4 06cbcc1a 1041afae 1f5eecf5 e02dd170 21516c1a b1dbd64a e5a48225 80c1ba51 3f5eac80 095f4a6b 489e4fa1 4e79bf00 70ac3462 8806216b a581a274 c53c1ab2 0e770036 a1ad8ec3 dc293974 f87a7cc9 1bb22271 8cc30d74 f2d9c61e 24bfb7e1 77a019bf 6fc295a8 0546172f d4811594 72072e0e 037a32f8 90231e45 b97539b0 f9f0f361 ec85cbb3 3202cec2 00eb4f44 fe128500 3c6e620e f216aa58 b8769da7 0df29959 2ed12ace c2530078 92f8bce9 6ecf0bf9 96467caa c42fc908 0da87ac7 99f934cf b57233b2 05d4247a a348985c 767f7dc7 fc14131e 993d6a82 158ad24d 3ad004b7 6d82c8a3 9b252955 3f3bc23c 34723d6a 3e45e236 8555347e 0012d755 07e2c6ab ada7ff44 d24004aa 7cd6d9a8 b60d8646 9303ddb3 600108a9",
+     "near": {
+      "5-16": 77,
+      "17+": 110,
+      "2-4": 23,
+      "1": 5
+     },
+     "none": {
+      "BUDGET_EXHAUSTED": 3,
+      "NOT_FOUND": 2,
+      "CONFLICTING_TYPES": 2,
+      "STACK_ARGUMENTS": 1,
+      "VECTOR_VALUE": 1,
+      "OPERATION_CAT": 1,
+      "FLOAT_LITERAL": 1
+     }
+    },
+    "tinyxml2": {
+     "functions": 387,
+     "bytes": 39951,
+     "matched": 221,
+     "matched_bytes": 10081,
+     "source": 386,
+     "source_bytes": 39702,
+     "worker_s": 499,
+     "void_lost": 0,
+     "void_known": 202,
+     "params_more": 0,
+     "params_known": 310,
+     "sizes": {
+      "1-32": [
+       126,
+       125,
+       126
+      ],
+      "33-128": [
+       142,
+       82,
+       142
+      ],
+      "129-512": [
+       110,
+       14,
+       109
+      ],
+      "513+": [
+       9,
+       0,
+       9
+      ]
+     },
+     "matched_marks": "5ab22f46 47a455eb b54163dc c4554c83 db787a71 92cdd1b9 c6e0d876 ef019ad4 2605d55c ee720c12 0dfa81bc 8cf575ab 4977b169 95ba0bd3 1cb0a4f2 eccbc398 73be97a6 75c94a4f 1708a376 bebdf35f 6c730cb6 21c7780c 32e7aa5f eb4d8e2b 47fdc272 562dc3a0 54f0b014 ba57a84c a2d975a4 40a63bee 3c69c093 c841163b 4c8e17ec 6579afbb 4e05b991 49033ec7 ba38875e ccfefdab 3576af8b 5ac1060a e657ca2e b31d96fd b313072d 3aa24c6e bc2c39e4 56545a10 4bec3f2e 298befbf 25637bc4 a8fd85c3 49ab1bfa 9acb8bf7 e2ab3f9c 9a252917 68a3dbc8 098be062 c8eea3be 0e7badb4 071f907d 0de788fa c8bf9906 c2cd8d0b e3a9f4e1 cdbbebea 893ebf5c 224a6b99 ad548e7a 7c65601e cd1e50f3 e996f95c 59445b14 8754e198 60b3998e e12aa6e4 a316308a 6d05a36e 1c5a4786 43074749 557b942e bb3767e0 0ba76369 34155745 4cb6f616 40d3a476 1064ba5b 5990be63 649aaaac 01aa47ed 10792a4f e78568d1 2fec845c b25d40f2 17b07427 ff3ed35e b263019c ea106b7a 2e45694f d175ee8b 9438e4a4 1c6cf5dd 9267bd8e 78842031 370776a0 f7c647a3 3132acfb 886801f6 d8f219de 4c0b2c44 cfa19df0 bb05a32e 69cbb4f0 1eefce78 4953a66a 22f296fe 94dd5a46 1978f68d 75e518c1 e4ca2bb4 37867309 95a765f3 c9887f0c 38949aed bc22e136 27c2b07f 29a81332 e13bc09e c6cef955 2e572e66 24acef2e de146a7f 0211aa5f d2d17772 06d75d32 9291cf5b 81ba7668 1a244a70 86b1c23f 3c1c6621 86426dd3 95faf439 35f77d11 6e92d009 b441dab1 9c83be1c b82703ce 2e1ee1e2 14537862 7b8a3fa6 c69c1804 cc3bd3b0 5171e8d4 e2c8a66d 2b5adb73 a740c44a 6c93db94 6888f1b9 8e7f8682 d30fa70e c8f94291 01af1fc6 1316ce30 dceb3e24 42c43ec0 bf2e12c7 5a9a7b89 1fc02ba4 41b1dc62 9db3f3d8 8849bc30 5f7f3dae 534b7bac 8323c01d b1a0653e 50047330 26c00d07 463c4b3a bec1a24f 574a2f18 2f44fd6c b1395d27 6db311d7 39026bbe cb81c714 0ab09ecf 9ad98738 fb1e75b1 ba67d242 5b95bc00 e3f40437 3e0c3c90 94731ecf b375fa33 3ec548fb 65514a68 14e966eb 2ae93dc9 cf4c1bd5 8ef656d3 fa9512ff 789ba739 6bf5b3aa 9accdf33 f9c2f851 124199e8 667497e0 5b73c090 9ae0db3d 113dd006 e46b0663 2bec6c9a 30e35b43 9d8f1257 e5431886 34cfff4c 656a358d 8a15f71e 4dd7552c d43b4f59 f1803ead 7f4218a3 fb6e8f19",
+     "near": {
+      "17+": 48,
+      "1": 31,
+      "5-16": 64,
+      "2-4": 21
+     },
+     "none": {
+      "STACK_ARGUMENTS": 1
+     }
+    },
+    "box2d": {
+     "functions": 690,
+     "bytes": 167257,
+     "matched": 349,
+     "matched_bytes": 14668,
+     "source": 667,
+     "source_bytes": 133808,
+     "worker_s": 3507,
+     "void_lost": 5,
+     "void_known": 277,
+     "params_more": 0,
+     "params_known": 516,
+     "sizes": {
+      "1-32": [
+       255,
+       228,
+       255
+      ],
+      "33-128": [
+       211,
+       95,
+       210
+      ],
+      "129-512": [
+       139,
+       26,
+       136
+      ],
+      "513+": [
+       85,
+       0,
+       66
+      ]
+     },
+     "matched_marks": "e87f6f1d e129be11 7cf066cc 52b4c71d 46e31e6d 394362cf 835705d3 bc3e481d 256c2d62 0a3e0d88 59dd5f63 b70f8508 75284fc7 a1add6f9 aa0a7d24 5df1ff86 c78163ec c52c5451 bdd6e7c5 f3792fc7 73de1d46 b5c2b9af 02b9d6f5 ec5b8f15 c005db97 1edabd33 3e93d00d d2372436 18706e58 b25154d1 4b617a35 8de9d3da f7aa30e7 1310d072 81c4a6b2 92b02bc4 4d48df89 99b8c60c 963b337c 6106be32 d6d12d01 3d91a54e 34defb46 9026b81c cf5ef8c2 57b636fd 38c5632e 24bc17cc ace743f4 8907b0b6 bf6c4458 99755b79 fbd29fca 1226d0b0 3932c9a6 fab2f873 7aab2c01 db58e91e 6c4892e9 da92c032 8a0bf0fe ae7cc573 723cd95d d671f1e1 7de9311e f11a77dc 72b15c1c 68a0aeda 68a02b2e 4afaac72 ac187bc8 8ea9cae3 6e143d48 ff202128 85e019c2 db754a64 38e5944c d2aa7d4b 7ca086a4 893f85f7 bb3ee211 d6173594 5d604d54 1b4eeed4 7d388006 6791d0b6 9818daf6 35923895 e20689f5 1806ada4 b4cbce74 6956212e 0a181945 77604a16 7ab5cefe 39db2672 c9362a13 38fc336f d1aa3e57 ed4a5420 0c83db27 11d57ec0 51dd5b78 57046570 2365e609 8185d825 dbdacc85 052715c4 73cce2a5 78af04bc 352b7f24 ffb0dbe3 ee13287d 8dda4d16 0b087dff 61ead9ee 6c6982eb e3a955c8 f88b747c ddde2150 5df54e8e 68ca2425 7ab5d108 8231db41 dfbc0350 8c7a8f34 2a173a90 1328b192 842f1571 6ada9113 ff0eb80b 403dd3ec 2a9412b8 4677da91 cbeb99cb 9ab89b09 ca841e24 6ab8477f b0011dea 81b007f5 87776452 e47e917b 4079806d 5529bcaa 3f749bae 562ad6ca 2706ef40 7d023397 ea71515f 406eabb5 990a38a9 ff964d04 60ea68f3 d5a38389 7b2b5bab 587a2aa0 aea455cd d80d0f1c e6d375c2 ebd44ee6 67f38194 ee81ef2a 83985ec0 aa30ccc9 6164fcd5 a88cb85c b936b586 b8cc4ad2 2d243e76 b7708ef2 cca6e01c b2b6c667 701b061f 2d11722f 1e6db0d8 c13cb105 ca5dde6d 034967c2 2b3c4c71 0325e4ea 8b18e0a8 005a1209 1744f2fa 6f628082 a05bbf41 b9a4fddd 630e225b e2693b0f cb8034f6 6893d5ad caed303f 6664b8fd 3a3acad3 c0626af6 0f4e19d5 89d363b1 ae84f2ca 626dbf9f f918258c ad0a003d 104e48e4 42af4cdf 77b1f63e 95253188 c3340bba b4f7d6a6 36c21fbd 151f9a05 e9c87ad8 adbe912c 68ad8e09 9b957213 460f9ea6 21733ca7 a0c6b224 3c98d4ad 29599c8e 78c7a402 a8d66083 dfe0b41f 5742766f ba325ffe 3b01b124 421eb9eb bca22992 bfb3121d aecf8f2b 0df8f08d 21099246 32c95a5b 76e219ff 068302d8 690deb11 1122980d 69016bf2 1a7e5e4f cfd6a7bf f1181fb6 5e6c323a 54eb1f23 9d6219c7 8989ca58 49b4e199 97f01af5 130ca0ca 9df21138 b9a96884 8942ee09 fe728ea0 d89cc749 3f9f45f0 bc0b62b9 ea8aa871 ac309489 69aa6cf7 73de86fd e70a2f7d 2825297e 17cd1ddb 33d9ce55 dd4ab585 ae15df9e 267a6ae8 60f92a0f 93b830a7 cf5b8679 1443be7f 310a0193 e98b1b0c 91240381 36da7f29 2d10f93b 7a39fe61 3cc645ce 8a33a761 4ece09cc bcd4156b e99e262d cd53e5ae d68943b1 8286c8fb 9c460781 9c49a618 7be36075 cdb4f6e2 b609b9cb bd2fa586 c21e1389 424abc12 de896752 7247e8d9 0d106168 c97f2cbf d6818063 f9c8491f f1ca0a8e 3e155aa6 61c5fe93 2ac4091c 4b18b8b6 b4f119f5 838aa1cd e40be0de 204ab2a3 78774b42 08a34fca 0cd56625 be9bd3a1 c07f5ea8 c172f5bb df39f64d 26d65936 9ec088f3 d75499ea 7d22dd00 587e8e21 12a719d4 c0eb1aa3 21c4b730 7c8bfbc1 9e9f467c 7c5dac12 880303db b145b08d 9a2ad8ce 157af0bc 18c658e8 9653f8d3 d0ec6dc5 a2a78dd2 1f96f03b 186a0b43 04b7e263 a46c6f3a c8646eb2 8cec18c4 121bdefe 11e8a952 fbd0ac45 5100bbcf e462a69b 9d2f9ff4 aa2959ee a0426612 0f2e8980 6c7bf5ce 11c2cc94 9943edcb 430ded2e",
+     "near": {
+      "5-16": 101,
+      "2-4": 39,
+      "17+": 169,
+      "1": 4
+     },
+     "none": {
+      "BUDGET_EXHAUSTED": 6,
+      "READS_A_LOCATION_NOBODY_SET": 5,
+      "STACK_ARGUMENTS": 4,
+      "VECTOR_VALUE": 4,
+      "CALLEE_SIGNATURE_UNKNOWN": 2,
+      "PARAMETER_IN_TWO_LOCATIONS": 2
+     }
+    },
+    "pugixml": {
+     "functions": 495,
+     "bytes": 40602,
+     "matched": 288,
+     "matched_bytes": 9787,
+     "source": 467,
+     "source_bytes": 34615,
+     "worker_s": 679,
+     "void_lost": 16,
+     "void_known": 330,
+     "params_more": 1,
+     "params_known": 374,
+     "sizes": {
+      "1-32": [
+       223,
+       209,
+       222
+      ],
+      "33-128": [
+       181,
+       75,
+       175
+      ],
+      "129-512": [
+       85,
+       2,
+       65
+      ],
+      "513+": [
+       6,
+       2,
+       5
+      ]
+     },
+     "matched_marks": "df791e2c 23f9b067 2f5df1fd 31c3bb0b 372fc4d4 3fcfc133 df29e4b8 1b2714f5 1225d6b0 44229181 9228255d c78b5e2f 56e5c213 5d69a60d 39a52475 16b584fa 37f63580 044a5c95 ea5816d8 ba535a9d 58723e23 1e8b58a9 f5750a79 bd98289a 32d05ae8 6195fc17 43b785b2 d74524a0 7df4aa78 55678b01 73d316dd ae4fcbdc 8bb0b418 9f60ad1e dbb2ffca 384c5329 5b696e5b 837ef114 7ce18a24 d371ad93 7f267c6d eee684d8 510aae23 66bd270b 687208ad b7d8c6dd e0e4e044 fff55b80 e8ba6a04 40e5ea32 74fa37af 6561a8f9 0abf536d 7a4b2d9b daa8e454 38cc63e9 385a8c90 e5c979ba e85d38d3 7943d51c 4e27785b 58a411e8 3fb19d1f f08543d2 68c5550e eeffe77a 4a4141bb 71800999 341f4f30 b5648303 320a4218 9136c321 665565ae 562aadf4 227950f6 1e0f92e8 eb25f9fb e59067d3 210be65c 15a8452b a22abf69 dcd025cb 74d6d52a 1e42b3f7 32debeb8 c0805625 0d9230f5 de49ea23 5ff47b2b 222639d4 2819176c 1af4c31c 9fb695d8 76ba7642 1fd7d019 960343a2 4178bdd0 bee23d32 9b98622a 300df4f4 2c614583 7b36ca5e 3be15447 1da8ea73 74bf712e 4a34a478 80eef05d 3bd460e1 d17da5e1 f3b64ed4 3b508c9e 7a78507e 070ad7b4 48a440a3 27af8a56 92eda80e 027671f9 72d35bbe e99762b7 ce552983 2e1111c2 38e15a38 4fec34d9 8e7c241b 6bd62770 23ee7756 fae8c40a 3ac406e9 e4f0121d 0c3de943 f334f863 354bb573 203b1e11 6d88e10c 478c2314 dc21d4f8 9a2a3830 dc855e98 3a258d6d d12d1495 6d568fa3 3e2e7301 db370592 7d27862c fa4596d9 a5da6264 08aa6961 ce128eb7 040ef3ca c4691c1c 2e56b2de 2c23fd6e 37eb4fa8 2e10f4eb 0f2a35e1 7627b85f 5041a728 8d4dde94 1debcf9c 461eb927 3c96711e e2da9616 bacb6e29 d26d076a ed78d992 7cd6e670 2789a6c5 8fba37b0 99af5bc2 6fd418c6 0232f1bc 9e3590b5 3e083737 eb9a5b96 133d1ac9 3b588ba9 d3ac27ae 90dd23db afe626ea 2057d695 b7b71e90 4505cde0 83c5022f 3e10549c 4e00a720 10655d32 4fa64ff0 a55da3a1 406fcdf5 f9be34f8 7805ab69 5d2d6cc0 0e11f92d 63ebeeed 36469e24 d99ff4d7 4918cc84 ba050f9c 803e631c f7245b4f d81a6016 aa9defbb 8581892a 9411bc3b 0c5b830d 0591cd9e 3b69c9aa 085304e6 f7ecdad0 910a869d ee127f00 45bfa817 35dfb357 fa52b9fc 363e50a3 ba2e001e 6fb96b3f ea0d8a6b a0e89292 6e507234 8597a413 564829b8 fd7148fa d9aab94f 1a4bb78b a7babd4d 696fde06 1ae0b198 78dd8203 4462d608 4d2966b4 ab3d63f2 25b56678 26dfa712 16c8dee0 611b737b 0e639479 7edf3fb3 642a1a38 6aaa3b0c 4ada7aa7 aed1dd73 c19254ac c0fffd7e e6045cc4 17bd95cf a8bf917e 1f7c20ca 2fd65aef ac5d8b06 895a3df2 b9fe9fbb 35b48b52 3b6c5983 1f1baad4 3a6c5166 479ab95a 3b5ff1c2 4c8527ad 0f40d46c 1994da8d 7bcd2c20 daa12a7d 03f5a78f 940e2d4f b404dc22 1d0bf994 4332f404 8aee04f8 eb8d062e a1cb3a92 87fb4074 221c4c16 fb61aa9c f6aa45f0 b04aa87b 4c69f9b2 8f8eaed1 ba86cbf7 86c228b3 3b479c02 e14b39cf 52ad8915 5d8d32c4 c32b9157 54e9aa48 ab842d7d 9f60188b",
+     "near": {
+      "1": 18,
+      "5-16": 79,
+      "2-4": 27,
+      "17+": 54
+     },
+     "none": {
+      "CALLEE_SIGNATURE_UNKNOWN": 17,
+      "READS_A_LOCATION_NOBODY_SET": 4,
+      "NOT_EQUIVALENT": 3,
+      "CONVERSION": 2,
+      "FLOAT_LITERAL": 1,
+      "STACK_ARGUMENTS": 1
+     }
+    }
+   }
+  },
+  {
+   "measured": "2026-12-31 21:37",
+   "engine": "b717ef5",
+   "label": "a call that never comes back says nothing of its result",
+   "set": "held-out",
+   "functions_from": "image",
+   "projects": {
+    "zstd": {
+     "functions": 134,
+     "bytes": 22099,
+     "matched": 48,
+     "matched_bytes": 1244,
+     "source": 102,
+     "source_bytes": 10178,
+     "worker_s": 148,
+     "void_lost": 0,
+     "void_known": 0,
+     "params_more": 0,
+     "params_known": 0,
+     "sizes": {
+      "1-32": [
+       50,
+       37,
+       41
+      ],
+      "33-128": [
+       41,
+       9,
+       37
+      ],
+      "129-512": [
+       32,
+       2,
+       20
+      ],
+      "513+": [
+       11,
+       0,
+       4
+      ]
+     },
+     "matched_marks": "d1c3bc69 b79ab8c6 f6cb171a 751d7177 b643e1ad d7752c74 708acc34 2cce97ce 910a5ae4 57217715 d0e47a74 72307ae0 a72e444e 9efa58cd fd199bb0 1220e565 d79acc80 e6ce6f45 af999118 a32bdaf0 f4150462 5fb406b7 e61e72d9 675baa44 cf7140bf a48452ad d8634caf fe24ebfb a944515a 027d6ba4 365d7f11 e5f9a364 2dbf1d98 9add11c3 85189bcf b5c1c617 899b47e4 8c8a84af 1ca39551 4b137905 cd277d7b 83f76413 145d5bc9 5e609e10 2ddf935c ef4f398a b8df117c 3940bb12",
+     "near": {
+      "5-16": 20,
+      "17+": 24,
+      "1": 3,
+      "2-4": 7
+     },
+     "none": {
+      "CALLEE_SIGNATURE_UNKNOWN": 22,
+      "OPERATION_CAT": 3,
+      "READS_A_LOCATION_NOBODY_SET": 3,
+      "NOT_FOUND": 1,
+      "SIGN_EXTENDED_TRUTH_VALUE": 1,
+      "STACK_ARGUMENTS": 1,
+      "BUDGET_EXHAUSTED": 1
+     }
+    },
+    "blake3": {
+     "functions": 18,
+     "bytes": 21691,
+     "matched": 3,
+     "matched_bytes": 40,
+     "source": 10,
+     "source_bytes": 12975,
+     "worker_s": 373,
+     "void_lost": 0,
+     "void_known": 0,
+     "params_more": 0,
+     "params_known": 0,
+     "sizes": {
+      "1-32": [
+       4,
+       3,
+       3
+      ],
+      "33-128": [
+       4,
+       0,
+       2
+      ],
+      "129-512": [
+       3,
+       0,
+       2
+      ],
+      "513+": [
+       7,
+       0,
+       3
+      ]
+     },
+     "matched_marks": "72c1df1e b4c4012c 5c37a4ee",
+     "near": {
+      "5-16": 1,
+      "17+": 6
+     },
+     "none": {
+      "CALLEE_SIGNATURE_UNKNOWN": 7,
+      "NOT_EQUIVALENT": 1
+     }
+    },
+    "luau": {
+     "functions": 400,
+     "bytes": 26970,
+     "matched": 281,
+     "matched_bytes": 3806,
+     "source": 383,
+     "source_bytes": 16020,
+     "worker_s": 322,
+     "void_lost": 9,
+     "void_known": 249,
+     "params_more": 0,
+     "params_known": 331,
+     "sizes": {
+      "1-32": [
+       270,
+       253,
+       270
+      ],
+      "33-128": [
+       91,
+       26,
+       90
+      ],
+      "129-512": [
+       31,
+       2,
+       22
+      ],
+      "513+": [
+       8,
+       0,
+       1
+      ]
+     },
+     "matched_marks": "ac8e6f80 ecda07ce a27bb0c9 a6665655 ff74d0f9 b42b9276 63462f68 d1255541 70a10a12 38ce54f4 62f94685 ba5fff38 7b7be64e 31f1222a f5930b1e 0b2f4d1a 63fa6c50 1b9c6377 21a2096e 6e423cc6 d0841196 43b454ba 32713336 883c7c70 f657184c 07ba20d4 c09c9b42 4299e021 193ef393 9900ed33 7c2fcaa4 2587f57f 2f50c7a4 f27bda3f 5a71d1d0 48e06d91 732368f8 3ab595a2 6cdb3e61 581549d2 3d138042 66a38c28 2c762083 32243ef4 a7beb062 f149a829 2b06f434 1d199f6b 18b3cc84 e94ec5e4 b9c47d71 9b93cf24 1fca0335 092ec720 dcd51571 2b5d8175 c60aba99 784c442e 4a5b4aec 32cc6d24 182d10d4 08bb86e3 1a290406 48f5af81 d0057bcf 5a3324fb 41093f80 124aaf24 8f9d5947 5757c2ff 5a5d902c a6e814e6 ec031474 694d8491 a3b7332d 762ee5b6 faa174c2 5ea01a79 96bfafad 21872b25 85d7d049 e5338d87 8082ff88 7d82ecac 5ff5bf76 d84ea266 098911c1 081275d1 55a6da9b f0fa24c3 d9b0bc85 045d9e9d 37803874 b88d8ffe b3d05aa4 317f0a45 1111a71b 73a13bcf e3e3b670 89df59f2 52ddebf2 b77e39e5 766b8b1e af629080 8ee00fd2 4c09edf4 efbb5a22 1268884e a7a29c8b e6675764 84a5ca3a 0000877c 607c8061 aa097ff9 d7e8d5ec 39c3e25f bed4e0ed 117925e4 79afeccd b4805ff3 73547814 58758758 74de5c9f 91c33257 2a3ecc3d ca16c5fe 9593f35e 7e7fda8f 89252134 fbe145f7 e10fc617 b8ba9790 411c3509 54501f3d e8114c5c 29e36c69 4183d88a 0d1aeee2 390d5243 ea4a2889 035da446 65f29c27 5f2cc33c 5ff6cd8f b38a429e 17e8e6a7 bf83237b 8ad6b858 d3c74abf 675eeaab 8d343785 e09f3488 e162ccec a809b22c f11f1d4d 3b0b2a9a 70220515 6a1f74ac a3d3d870 efd4a7b3 4a937f6c 2e9caff7 538aa06a 53d5058b ac18e460 f3098f54 bd04ac54 6b698801 6716c91a 1adb5a6d b6ea8d62 98882d35 18ca0dec e36c3ae7 f66ee182 657bab20 acb16871 28cd0dd0 7b5b8d91 d48469fb 469ce76d 932203f8 e7e5ce00 bd04933f 2e9fb734 75735e19 9bedf933 1db589ca cb44dc06 57e77e87 3069ea3b 64313b4a 0b641630 79565ac1 f16f83e0 0ce8df08 1bab31cc fe1c48fe 47c944fd a5d8b0d2 f89c69d6 be30e5da 376cdae6 3fa00506 3672f309 857b7601 12172adb 14777db4 6318730c 7cfe3d41 f77cacd6 c71b1f35 3680a7a3 bd405749 26dce763 a2125daa b35bfd38 a84b8767 9df58e48 a45ba1aa 477571a5 a6ace20f a596e0c7 6b563902 abcbeea3 a0570c61 c2832e93 714284d9 fd1e053e 80ef2d68 e04427c6 66b2e38d 37e611fa 6204ac55 105f7717 4c931327 1cad974f bc59b072 f3f04681 f8930576 05b96728 277e1388 b9677045 4ae3f915 10ba0ce9 4dab3aa4 3a019d51 08816d65 76d08b2e 54c2d3a5 b6e670d6 e21ddec6 1a15e45f be320cc3 fc4b6bd9 3e2c28e7 abd7f4bc cb43c96b 9a9a852a f39aac9c f395a316 b9b5ece0 e9438c15 5d77114a d0e533cb d8125555 0faf140b 8dd6e457 3fe44756 3266997f fafeb239 bfbefe0c cc68d398 4bcefb59 828b5310 18468c38 8e300c67 9ad4cdc3 254952a9 05190bdb c4980003",
+     "near": {
+      "1": 4,
+      "2-4": 17,
+      "5-16": 51,
+      "17+": 30
+     },
+     "none": {
+      "CATCH_BLOCKS_NOT_REPRESENTED": 8,
+      "BUDGET_EXHAUSTED": 5,
+      "CALLEE_SIGNATURE_UNKNOWN": 3,
+      "NOT_EQUIVALENT": 1
+     }
+    },
+    "sqlite": {
+     "functions": 287,
+     "bytes": 53697,
+     "matched": 83,
+     "matched_bytes": 3154,
+     "source": 229,
+     "source_bytes": 27488,
+     "worker_s": 356,
+     "void_lost": 0,
+     "void_known": 0,
+     "params_more": 0,
+     "params_known": 0,
+     "sizes": {
+      "1-32": [
+       75,
+       51,
+       59
+      ],
+      "33-128": [
+       108,
+       30,
+       95
+      ],
+      "129-512": [
+       90,
+       2,
+       71
+      ],
+      "513+": [
+       14,
+       0,
+       4
+      ]
+     },
+     "matched_marks": "b4a4ce44 e4f8ee0f 0eb33e55 1ea97b9a 7582de6b 22e3892f 5b39cbb1 abefeb91 0a9e16f9 35853714 cb18ca8b f9ed5d6a 9e9a3348 97fc8e14 2d5e6e29 ff9af823 c39e526f c05672c1 3c36baab 26a9a9e9 5234b9fc b7dde34d ce6f97c5 3ba05ad0 42d76146 5933787d 4ca9e521 15cadc2c 4e9d8361 de40cd07 e095bdd4 55b23d1e 0d5070c0 1fb848d2 7a0ba0fd 1eebb868 63244ae9 f63b9f67 483beb39 179f5948 b20e3c6c a21774c0 9b8ca6fe f277c0cb 452bc822 537d3b1b b3fc9600 53b0057b c3fd6d1f add87589 2a02a968 da1e78c7 2691a481 39c52489 409d6dbf d5a28c52 84c16168 292978d1 3125e95e e3695b16 0cacf0d4 06e2523e 66b0298e f1851787 d904f0a7 da6a1d56 5affcd0f d888fdd0 730c5f7f 1e3def29 05307f81 9254ef2a 9039fe67 90c4a69d 010bf80f eb475bc6 e52a77ec 275bef04 937b1b2d 9df5d26f 85c26756 16384a69 6ad5552b",
+     "near": {
+      "17+": 71,
+      "2-4": 13,
+      "1": 5,
+      "5-16": 56
+     },
+     "none": {
+      "CALLEE_SIGNATURE_UNKNOWN": 35,
+      "BUDGET_EXHAUSTED": 9,
+      "SIGN_EXTENDED_TRUTH_VALUE": 5,
+      "INDIRECT_CALL": 5,
+      "FLOAT_LITERAL": 3,
+      "READS_A_LOCATION_NOBODY_SET": 1
+     }
+    }
+   }
   }
  ]
 }
