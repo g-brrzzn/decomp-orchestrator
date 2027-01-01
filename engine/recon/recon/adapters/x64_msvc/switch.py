@@ -12,6 +12,9 @@ register set long before the jump (the image base, `lea r13, [__ImageBase]` ahea
 as that constant only where every path from the function's entry left it there. The dispatch may be reached by more than
 one way (a loop that goes back to its `switch`): every way in must be a guard of its own (leaving when above, or going on
 when below or equal) followed by blocks nothing else enters, and each must give the same table.
+
+A jump may have no guard at all: the index is then bounded by its own arithmetic in the jump's block (a mask, a shift),
+and every entry up to the largest value the bits allow must be an instruction of the function.
 """
 from __future__ import annotations
 
@@ -140,11 +143,27 @@ def _bound(v: Values, before: list[Lifted], taken: bool = False) -> tuple[int, i
     return None
 
 
+def _bits(v: Values, n: int) -> int:
+    """The bits a value may have set, whatever it was computed from: so no value it takes is larger."""
+    x = v.nodes[n]
+    full = (1 << x.width) - 1
+    if x.kind == "const":
+        return x.value
+    if x.kind != "op":
+        return full
+    if x.op in ("and", "or", "xor"):
+        a, b = (_bits(v, y) for y in x.args)
+        return a & b if x.op == "and" else a | b
+    if x.op in ("shl", "lshr") and (c := _const(v, x.args[1])) is not None and c < x.width:
+        a = _bits(v, x.args[0])
+        return a << c & full if x.op == "shl" else a >> c
+    return _bits(v, x.args[0]) & full if x.op in ("zext", "trunc") else full
+
+
 def _dispatch(v: Values, rva: int, before: list[Lifted], base: int, data: tuple[int, bytes], at: set[int], taken: bool = False) -> Dispatch | None:
-    b = _bound(v, before, taken)
-    if b is None:
+    b = _bound(v, before, taken) if before else None
+    if before and b is None:
         return None
-    index32, top = b
     terms, c = _split(v, v.control[rva])
     if c != base or len(terms) != 1:
         return None
@@ -172,7 +191,10 @@ def _dispatch(v: Values, rva: int, before: list[Lifted], base: int, data: tuple[
     if main is None or main[2] != 4:
         return None
     inner = v.nodes[main[1]]
-    if _root32(v, main[1]) == index32:      # the guarded value indexes the table itself (it may be a byte read from memory)
+    index32, top = b if b is not None else (None, _bits(v, main[1]))   # without a guard: by what the index can be
+    if top >= MAX_CASES:
+        return None
+    if b is None or _root32(v, main[1]) == index32:      # the bounded value indexes the table itself (it may be a byte read from memory)
         cases = list(range(top + 1))
     elif inner.kind == "op" and inner.op == "zext" and v.nodes[inner.args[0]].kind == "load" and v.nodes[inner.args[0]].width == 8:
         first = table(inner.args[0])
@@ -283,22 +305,18 @@ def resolve_in(g: cf.Cfg, image_base: int, data: tuple[int, bytes] | None, insns
         if not (b.end_kind == cf.UNRESOLVED or b.end_kind == cf.SWITCH and b.insns[-1].rva in again) or b.index not in g.reachable:
             continue
         ways = _ways_in(g, b.index, [[p for p in ps if p in g.reachable] for ps in preds])
-        if ways is None:
-            continue
         if held is None:
             held = held_constants(g, image_base)
-        got: set[Dispatch] = set()
-        for taken, way in ways:
+
+        def read(way: list[int], guard: list[Lifted], taken: bool = False) -> Dispatch | None:
             v = Values()
             for name, c in held[way[0]].items():
                 v.env[name] = v.const(c, 64)
-            path = [i for k in way for i in g.blocks[k].insns]
-            v.run(path, CLOBBERED)
-            d = _dispatch(v, b.insns[-1].rva, list(g.blocks[way[0]].insns), image_base, data, at, taken)
-            if d is None:
-                break
-            got.add(d)
-        else:
-            if len(got) == 1:
-                out[b.insns[-1].rva] = got.pop()
+            v.run([i for k in way for i in g.blocks[k].insns], CLOBBERED)
+            return _dispatch(v, b.insns[-1].rva, guard, image_base, data, at, taken)
+        got = {read(way, list(g.blocks[way[0]].insns), taken) for taken, way in ways or ()}
+        if not got or None in got:
+            got = {read([b.index], [])}
+        if len(got) == 1 and None not in got:
+            out[b.insns[-1].rva] = got.pop()
     return out
