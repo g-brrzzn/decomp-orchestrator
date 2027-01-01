@@ -15,7 +15,7 @@ orders of magnitude only. Since `7a2f884` the whole-program analysis is done onc
 
 What stops these functions decides the next step, so these numbers are the engine's best case.
 
-| | `b471e66`: upstream's engine, before this branch | `097ff13` | times |
+| | `b471e66`: upstream's engine, before this branch | `afc261b` | times |
 |---|---:|---:|---:|
 | byte-matched functions, of 1,986 | 436 (22.0%) | 1,065 (53.6%) | 2.4x |
 | bytes byte-matched, of 344,706 | 7,794 (2.3%) | 50,304 (14.6%) | 6.5x |
@@ -47,19 +47,20 @@ What stops these functions decides the next step, so these numbers are the engin
 | 2027-01-01 | `8f55028` | string lengths, named calls and float pairs; functions placed close together | image | 1049 (+47), 52.8% | 0 | 97.5% | 82.4% | 21 of 821 | 1 of 1215 | 81 min |
 | 2027-01-01 | `c3b1846` | places of the stack told apart; objects end below saved registers; choices made with masks | image | 1064 (+15), 53.6% | 0 | 98.1% | 87.8% | 22 of 828 | 1 of 1224 | 135 min |
 | 2027-01-01 | `097ff13` | signatures of C++ imports, of functions that catch, and of pointers that start as a declared function | image | 1065 (+1), 53.6% | 0 | 98.2% | 87.9% | 22 of 829 | 0 of 1226 | 71 min |
+| 2027-01-01 | `afc261b` | handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes | image | 1065 (+0), 53.6% | 0 | 98.2% | 87.9% | 22 of 829 | 0 of 1226 | 120 min |
 
 ### Latest
 
-Engine `097ff13`, 2027-01-01: signatures of C++ imports, of functions that catch, and of pointers that start as a declared function. *Was*: at `b471e66`, 2026-12-09.
+Engine `afc261b`, 2027-01-01: handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes. *Was*: at `b471e66`, 2026-12-09.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | zlib | 66 | 17, 25.8% (was 9.1%) | 98.5% (was 31.8%) | 95.6% | 0 of 0 | 0 of 0 | 13 min |
-| lua | 348 | 123, 35.3% (was 8.9%) | 97.4% (was 12.4%) | 77.3% | 0 of 0 | 0 of 0 | 15 min |
-| tinyxml2 | 387 | 258, 66.7% (was 19.9%) | 99.7% (was 24.0%) | 99.4% | 0 of 202 | 0 of 310 | 5 min |
-| box2d | 690 | 364, 52.8% (was 24.5%) | 98.1% (was 43.6%) | 87.0% | 6 of 282 | 0 of 526 | 31 min |
-| pugixml | 495 | 303, 61.2% (was 30.9%) | 97.6% (was 44.8%) | 92.7% | 16 of 345 | 0 of 390 | 7 min |
-| **all** | 1986 | 1065, 53.6% | 98.2% | 87.9% | 22 of 829 | 0 of 1226 | 71 min |
+| lua | 348 | 123, 35.3% (was 8.9%) | 97.4% (was 12.4%) | 77.3% | 0 of 0 | 0 of 0 | 25 min |
+| tinyxml2 | 387 | 258, 66.7% (was 19.9%) | 99.7% (was 24.0%) | 99.4% | 0 of 202 | 0 of 310 | 9 min |
+| box2d | 690 | 364, 52.8% (was 24.5%) | 98.1% (was 43.6%) | 87.0% | 6 of 282 | 0 of 526 | 61 min |
+| pugixml | 495 | 303, 61.2% (was 30.9%) | 97.6% (was 44.8%) | 92.7% | 16 of 345 | 0 of 390 | 12 min |
+| **all** | 1986 | 1065, 53.6% | 98.2% | 87.9% | 22 of 829 | 0 of 1226 | 120 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
@@ -83,21 +84,21 @@ Engine `097ff13`, 2027-01-01: signatures of C++ imports, of functions that catch
 
 | compiled, but this many instructions away | functions |
 |---|---:|
-| 1 | 33 |
-| 2-4 | 91 |
-| 5-16 | 332 |
+| 1 | 34 |
+| 2-4 | 92 |
+| 5-16 | 330 |
 | 17+ | 420 |
 
 ## Projects added later
 
 The engine is developed on these too, since 2027-01-01. They are counted apart, so that the table above stays of the same functions; the first row is from before any of them was looked at.
 
-| | `c3b1846`: before any of these was looked at | `097ff13` | times |
+| | `c3b1846`: before any of these was looked at | `afc261b` | times |
 |---|---:|---:|---:|
-| byte-matched functions, of 500 | 305 (61.0%) | 318 (63.6%) | 1.0x |
-| bytes byte-matched, of 37,801 | 4,992 (13.3%) | 5,555 (14.7%) | 1.1x |
-| functions with source, of 500 | 466 (93.2%) | 487 (97.4%) | 1.0x |
-| bytes with source, of 37,801 | 28,980 (77.0%) | 32,339 (85.6%) | 1.1x |
+| byte-matched functions, of 500 | 305 (61.0%) | 320 (64.0%) | 1.0x |
+| bytes byte-matched, of 37,801 | 4,992 (13.3%) | 5,680 (15.0%) | 1.1x |
+| functions with source, of 500 | 466 (93.2%) | 492 (98.4%) | 1.1x |
+| bytes with source, of 37,801 | 28,980 (77.0%) | 32,846 (86.9%) | 1.1x |
 | functions byte-matched by the first and not by the last | | 0 | |
 
 ### Step by step
@@ -106,28 +107,29 @@ The engine is developed on these too, since 2027-01-01. They are counted apart, 
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
 | 2027-01-01 | `c3b1846` | before any of these was looked at | image | 305, 61.0% | 0 | 93.2% | 77.0% | 9 of 237 | 0 of 313 | 7 min |
 | 2027-01-01 | `097ff13` | signatures of C++ imports, of functions that catch, and of pointers that start as a declared function | image | 318 (+13), 63.6% | 0 | 97.4% | 85.6% | 7 of 244 | 0 of 324 | 8 min |
+| 2027-01-01 | `afc261b` | handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes | image | 320 (+2), 64.0% | 0 | 98.4% | 86.9% | 9 of 247 | 0 of 327 | 10 min |
 
 ### Latest
 
-Engine `097ff13`, 2027-01-01: signatures of C++ imports, of functions that catch, and of pointers that start as a declared function. *Was*: at `c3b1846`, 2027-01-01.
+Engine `afc261b`, 2027-01-01: handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes. *Was*: at `c3b1846`, 2027-01-01.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | cjson | 100 | 48, 48.0% (was 43.0%) | 97.0% (was 91.0%) | 88.8% | 0 of 0 | 0 of 0 | 2 min |
-| yaml-cpp | 400 | 270, 67.5% (was 65.5%) | 97.5% (was 93.8%) | 84.1% | 7 of 244 | 0 of 324 | 7 min |
-| **all** | 500 | 318, 63.6% | 97.4% | 85.6% | 7 of 244 | 0 of 324 | 8 min |
+| yaml-cpp | 400 | 272, 68.0% (was 65.5%) | 98.8% (was 93.8%) | 86.1% | 9 of 247 | 0 of 327 | 9 min |
+| **all** | 500 | 320, 64.0% | 98.4% | 86.9% | 9 of 247 | 0 of 327 | 10 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
 | 1-32 | 293 | 93.5% | 99.7% |
-| 33-128 | 122 | 34.4% | 96.7% |
-| 129-512 | 75 | 2.7% | 94.7% |
+| 33-128 | 122 | 36.1% | 99.2% |
+| 129-512 | 75 | 2.7% | 97.3% |
 | 513+ | 10 | 0.0% | 60.0% |
 
 | no source because | functions |
 |---|---:|
-| `CATCH_BLOCKS_NOT_REPRESENTED` | 6 |
 | `BUDGET_EXHAUSTED` | 3 |
+| `CATCH_BLOCKS_NOT_REPRESENTED` | 1 |
 | `FLOAT_LITERAL` | 1 |
 | `INDIRECT_CALL` | 1 |
 | `NOT_EQUIVALENT` | 1 |
@@ -136,20 +138,20 @@ Engine `097ff13`, 2027-01-01: signatures of C++ imports, of functions that catch
 | compiled, but this many instructions away | functions |
 |---|---:|
 | 1 | 7 |
-| 2-4 | 31 |
-| 5-16 | 50 |
+| 2-4 | 32 |
+| 5-16 | 52 |
 | 17+ | 79 |
 
 ## Projects held out
 
 Never looked at to decide a change: what to expect of an executable the engine has not seen. When a held-out function is studied to fix the engine, its project moves to the table above and another takes its place.
 
-| | `b471e66`: upstream's engine, before this branch | `097ff13` | times |
+| | `b471e66`: upstream's engine, before this branch | `afc261b` | times |
 |---|---:|---:|---:|
 | byte-matched functions, of 839 | 306 (36.5%) | 422 (50.3%) | 1.4x |
 | bytes byte-matched, of 124,457 | 3,168 (2.5%) | 8,715 (7.0%) | 2.8x |
-| functions with source, of 839 | 345 (41.1%) | 738 (88.0%) | 2.1x |
-| bytes with source, of 124,457 | 4,563 (3.7%) | 70,449 (56.6%) | 15.4x |
+| functions with source, of 839 | 345 (41.1%) | 744 (88.7%) | 2.2x |
+| bytes with source, of 124,457 | 4,563 (3.7%) | 72,882 (58.6%) | 16.0x |
 | functions byte-matched by the first and not by the last | | 0 | |
 
 ### Step by step
@@ -168,35 +170,36 @@ Never looked at to decide a change: what to expect of an executable the engine h
 | 2027-01-01 | `8f55028` | string lengths, named calls and float pairs; functions placed close together | image | 415 (+0), 49.5% | 0 | 86.3% | 53.6% | 9 of 249 | 0 of 331 | 23 min |
 | 2027-01-01 | `c3b1846` | places of the stack told apart; objects end below saved registers; choices made with masks | image | 417 (+2), 49.7% | 0 | 87.6% | 55.4% | 9 of 249 | 0 of 331 | 23 min |
 | 2027-01-01 | `097ff13` | signatures of C++ imports, of functions that catch, and of pointers that start as a declared function | image | 422 (+5), 50.3% | 0 | 88.0% | 56.6% | 9 of 250 | 1 of 333 | 19 min |
+| 2027-01-01 | `afc261b` | handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes | image | 422 (+0), 50.3% | 0 | 88.7% | 58.6% | 9 of 255 | 1 of 339 | 24 min |
 
 ### Latest
 
-Engine `097ff13`, 2027-01-01: signatures of C++ imports, of functions that catch, and of pointers that start as a declared function. *Was*: at `b471e66`, 2026-12-31.
+Engine `afc261b`, 2027-01-01: handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes. *Was*: at `b471e66`, 2026-12-31.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| zstd | 134 | 49, 36.6% (was 24.6%) | 78.4% (was 32.1%) | 50.3% | 0 of 0 | 0 of 0 | 2 min |
-| blake3 | 18 | 3, 16.7% (was 0.0%) | 55.6% (was 5.6%) | 59.8% | 0 of 0 | 0 of 0 | 6 min |
-| luau | 400 | 285, 71.2% (was 59.2%) | 96.2% (was 64.2%) | 65.0% | 9 of 250 | 1 of 333 | 6 min |
-| sqlite | 287 | 85, 29.6% (was 12.5%) | 82.9% (was 15.3%) | 53.7% | 0 of 0 | 0 of 0 | 6 min |
-| **all** | 839 | 422, 50.3% | 88.0% | 56.6% | 9 of 250 | 1 of 333 | 19 min |
+| zstd | 134 | 49, 36.6% (was 24.6%) | 78.4% (was 32.1%) | 50.3% | 0 of 0 | 0 of 0 | 3 min |
+| blake3 | 18 | 3, 16.7% (was 0.0%) | 55.6% (was 5.6%) | 59.8% | 0 of 0 | 0 of 0 | 4 min |
+| luau | 400 | 285, 71.2% (was 59.2%) | 97.8% (was 64.2%) | 74.0% | 9 of 255 | 1 of 339 | 10 min |
+| sqlite | 287 | 85, 29.6% (was 12.5%) | 82.9% (was 15.3%) | 53.7% | 0 of 0 | 0 of 0 | 7 min |
+| **all** | 839 | 422, 50.3% | 88.7% | 58.6% | 9 of 255 | 1 of 339 | 24 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
 | 1-32 | 399 | 87.0% | 94.0% |
 | 33-128 | 244 | 27.9% | 93.4% |
-| 129-512 | 156 | 4.5% | 77.6% |
-| 513+ | 40 | 0.0% | 35.0% |
+| 129-512 | 156 | 4.5% | 80.8% |
+| 513+ | 40 | 0.0% | 37.5% |
 
 | no source because | functions |
 |---|---:|
 | `CALLEE_SIGNATURE_UNKNOWN` | 63 |
-| `BUDGET_EXHAUSTED` | 14 |
-| `CATCH_BLOCKS_NOT_REPRESENTED` | 8 |
+| `BUDGET_EXHAUSTED` | 15 |
 | `INDIRECT_CALL` | 4 |
 | `OPERATION_CAT` | 4 |
 | `FLOAT_LITERAL` | 3 |
 | `NOT_EQUIVALENT` | 2 |
+| `CATCH_BLOCKS_NOT_REPRESENTED` | 1 |
 | `NOT_FOUND` | 1 |
 | `READS_A_LOCATION_NOBODY_SET` | 1 |
 | `VECTOR_VALUE` | 1 |
@@ -206,4 +209,4 @@ Engine `097ff13`, 2027-01-01: signatures of C++ imports, of functions that catch
 | 1 | 14 |
 | 2-4 | 43 |
 | 5-16 | 120 |
-| 17+ | 138 |
+| 17+ | 144 |
