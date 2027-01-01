@@ -197,6 +197,22 @@ Found so far, on the lab's five projects:
 - No use: exchanging the operands of commutative operations (`a + b`, `a * b`, floating or integer). On 475 forms the
   compiler gave the same bytes every time. It is not among the choices of the search for that reason.
 
+Forms of writing found in the functions at distance 1 to 5 (201 of the lab's 1,986 end there; none at 0):
+
+- `i = -1; do ++i; while (p[i] != 0);` is written `i = strlen(p)` (`wcslen` of 16-bit characters): the compiler expands
+  the intrinsic into that loop, indexing base first, where a loop of the source indexes the other way round.
+- A call's result that is one of several arguments of another call, kept in a variable first (a choice).
+- Eight bytes only copied from memory to memory, copied as a pair of floating values: a floating register moves them (a
+  choice).
+- Measured on 460 functions (those 201, the others with that loop, a sample of the byte-matched): 43 became byte-matched
+  (4,649 bytes), 17 others nearer, none lower in level; one unmatched function of 817 bytes is one instruction farther
+  (192 to 193), its length loop written as the call.
+
+Seen and not done, outside the structuring: a local array whose address is passed reaches into the saved registers above
+the frame's allocation (ten tinyxml2 functions compile to the target with it 8 bytes shorter, four more together with
+`strlen`); a callee's byte parameter that the target passes a whole `int` to (`mov edx, 14h` against `mov dl, 14h`); a
+`bool` result read as `void` where both ways end in their own epilogue (the `set` functions of pugixml's `xml_text`).
+
 ### G7. Other compilers and versions (later)
 
 The semantic level needs no particular compiler; byte-matching does. Read the image's Rich header to name the linker and

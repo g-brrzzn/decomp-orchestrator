@@ -65,11 +65,15 @@ def negate(e: A.Expr) -> A.Expr:
 
 
 class Builder:
-    def __init__(self, fn: Fn, types: ty.Types, constant=None, read_again: bool = False, keep_reads: bool = False) -> None:
+    def __init__(self, fn: Fn, types: ty.Types, constant=None, read_again: bool = False, keep_reads: bool = False,
+                 name_calls: bool = False) -> None:
         """`constant(address, width)`: the bit pattern of read-only memory, or None. `read_again`: memory read once and used
         more than once is written as a read at each use, where nothing can have changed it in between. `keep_reads`: where memory may have
-        changed before a result is used, what was read is kept in a variable, not what was computed from it."""
+        changed before a result is used, what was read is kept in a variable, not what was computed from it. `name_calls`: a call's
+        result that is one of several arguments of another call is kept in a variable, not written inside it."""
         self.keep_reads = keep_reads
+        self.name_calls = name_calls
+        self.nested = False                      # whether a call is written among the arguments of another
         self.read_again = read_again
         self.fn = fn
         self.t = types
@@ -153,6 +157,10 @@ class Builder:
             return len(self.users[v]) != 1 or not self.keep_reads and not chosen and self._outlives_reads(o, here, at)
         if chosen or o.kind == "call" and self._times[v] > 1:
             return True
+        if o.kind == "call" and any(self._beside(p) for p in at):
+            self.nested = True
+            if self.name_calls:
+                return True
         if len(at) > 1:
             return not (self.read_again and o.kind == "load" and all(self._unchanged(o, here, p) for p in sorted(at)))
         (b, i), = at
@@ -163,6 +171,12 @@ class Builder:
             mine = {m.region for m in o.mem}
             return any(not x.pure and any(m.after is not None and m.region in mine for m in x.mem) or x.kind == "call" for x in between)
         return any(not x.pure for x in between)
+
+    def _beside(self, place: Place) -> bool:
+        """Whether what is written at a place is an argument of a call that has others."""
+        b, i = place
+        ops = self.fn.blocks[b].ops
+        return i < len(ops) and ops[int(i)].kind == "call" and len(ops[int(i)].args) > 2
 
     def _outlives_reads(self, o: Op, here: tuple[int, int], at: set[Place]) -> bool:
         """Whether what `o` is computed from is read for it alone, and may change between `o` and where its result is used:

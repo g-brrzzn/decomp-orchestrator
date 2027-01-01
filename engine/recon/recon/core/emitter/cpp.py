@@ -23,6 +23,8 @@ UNARY, POSTFIX, PRIMARY, CHOOSE, ASSIGN = 14, 15, 16, 3, 2
 MAX_LAYOUT = 1 << 24
 #: the largest float: a literal above it, though it would round to it, is refused by the compiler (C2177)
 FLOAT_MAX = (2 - 2 ** -23) * 2.0 ** 127
+#: by the width of a character: the function that gives a string's length, and the type its argument has
+LENGTH = {8: ("strlen", "char"), 16: ("wcslen", "wchar_t")}
 
 
 @dataclass(frozen=True)
@@ -78,11 +80,13 @@ class Emitter:
 
     def __init__(self, types: ty.Types, image_base: int, rva: int, name: str | None = None, prefix: str = "",
                  names: "Callable[[int], str | None]" = lambda at: None, thread_local: "Callable[[int], bool]" = lambda at: False,
-                 imported: "Callable[[int], bool]" = lambda at: False, inside: "Callable[[int], bool]" = lambda at: False) -> None:
+                 imported: "Callable[[int], bool]" = lambda at: False, inside: "Callable[[int], bool]" = lambda at: False,
+                 float_pairs: bool = False) -> None:
         """`names(address)`: the name a declaration gives a callee, or None for the name made from its address;
         `thread_local(address)`: whether the object there is a thread-local variable (D-074), declared so;
         `imported(address)`: whether a callee is an import called through its slot, declared `dllimport` with C linkage;
-        `inside(address)`: whether it is a place of the image, whose address is written as an object's, not as a number."""
+        `inside(address)`: whether it is a place of the image, whose address is written as an object's, not as a number;
+        `float_pairs`: eight bytes only copied from memory to memory are copied as a pair of floating values."""
         self.t = types
         self.base = image_base
         self.name = name or f"Function{rva:X}"
@@ -91,6 +95,10 @@ class Emitter:
         self.thread_local = thread_local
         self.imported = imported
         self.inside = inside
+        self.float_pairs = float_pairs
+        self.pairs = False                                              # whether a copy was written as one
+        self.lengths: dict[int, str] = {}                               # character width -> the length function used
+        self.taken: set[str] = set()                                    # the names the body's callees are declared by
         self.callees: dict[int, str] = {}
         self.globals: dict[int, tuple[str, ty.CType | None]] = {}      # None: an object only its address is taken of
         self.locals: dict[int, str] = {}
@@ -298,10 +306,68 @@ class Emitter:
         return f"{v}{tail}", UNARY if v < 0 else PRIMARY
 
     # -- statements -----------------------------------------------------------------------------
+    def length(self, init: A.Stmt, loop: A.Stmt) -> str | None:
+        """`i = -1; do ++i; while (p[i] != 0);` counts up to the first zero: the length of a string, which the compiler
+        expands back into that loop when it is written as the call (its own loop indexes the other way round)."""
+        if isinstance(init, A.Declare):
+            i, start = init.var, init.value
+        elif isinstance(init, A.Assign):
+            i, start = init.to, init.value
+        else:
+            return None
+        if not (isinstance(i, A.Local) and isinstance(i.type, ty.Int) and i.type.width == 64
+                and isinstance(start, A.Num) and start.value == (1 << 64) - 1):
+            return None
+        if not (isinstance(loop, A.Loop) and loop.form == "do" and len(loop.body) == 1):
+            return None
+        step, c = loop.body[0], loop.cond
+        if not (isinstance(step, A.Assign) and step.to == i and isinstance(step.value, A.Binary) and step.value.op == "+"
+                and step.value.left == i and isinstance(step.value.right, A.Num) and step.value.right.value == 1):
+            return None
+        if not (isinstance(c, A.Binary) and c.op == "!=" and isinstance(c.right, A.Num) and c.right.value == 0):
+            return None
+        at = c.left
+        while isinstance(at, A.Cast) and at.implicit:
+            at = at.arg
+        if not (isinstance(at, A.Index) and at.member is None and at.index == i and isinstance(at.type, ty.Int)
+                and at.type.width in LENGTH and isinstance(at.base.type, ty.Ptr) and at.base.type.to == at.type
+                and not any(x == i or isinstance(x, (A.Call, A.CallThrough)) for x in A.walk(at.base))):
+            return None
+        name, char = LENGTH[at.type.width]
+        if name in self.taken:
+            return None                     # a callee of that name is declared with the signature read for it
+        self.lengths[at.type.width] = name
+        head = f"{self.type_name(i.type)} {self.local(i)}" if isinstance(init, A.Declare) else self.local(i)
+        return f"{head} = {name}(reinterpret_cast<const {char}*>({self.e(at.base)}))"
+
+    def length_declarations(self) -> list[str]:
+        return [f'extern "C" unsigned long long {name}(const {LENGTH[w][1]}* text);' for w, name in sorted(self.lengths.items())]
+
+    def float_pair(self, s: A.Assign) -> str | None:
+        """Eight bytes copied from one object to another, nothing computed with them: as two floating values the compiler
+        moves them through a floating register."""
+        memory = (A.Field, A.Index, A.Global)
+        if not (isinstance(s.to, memory) and isinstance(s.value, memory)
+                and all(isinstance(x.type, ty.Int) and x.type.width == 64 for x in (s.to, s.value))):
+            return None
+        self.pairs = True
+        if not self.float_pairs:
+            return None
+        return f"reinterpret_cast<FloatPair&>({self.e(s.to)}) = reinterpret_cast<const FloatPair&>({self.e(s.value)})"
+
     def stmts(self, body: tuple[A.Stmt, ...], depth: int, out: list[str]) -> None:
         pad = "    " * depth
-        for s in body:
-            if isinstance(s, A.Assign):
+        counted = False
+        for k, s in enumerate(body):
+            if counted:
+                counted = False                         # the loop the statement before stood for
+                continue
+            if k + 1 < len(body) and (line := self.length(s, body[k + 1])) is not None:
+                out.append(f"{pad}{line};")
+                counted = True
+            elif isinstance(s, A.Assign) and (line := self.float_pair(s)) is not None:
+                out.append(f"{pad}{line};")
+            elif isinstance(s, A.Assign):
                 out.append(pad + self.assign(s) + ";")
             elif isinstance(s, A.Declare):
                 head = f"{self.type_name(s.var.type)} {self.local(s.var)}"
@@ -435,6 +501,7 @@ class Emitter:
         self.name_locals(body)
         self.noreturn = self._never_return(body.stmts)
         self.indexed = {x.base for s in body.stmts for x in A.walk(s) if isinstance(x, A.Index) and x.index is not None and isinstance(x.base, A.Object)}
+        self.taken = {self.names(x.target) for s in body.stmts for x in A.walk(s) if isinstance(x, A.Call)} - {None}  # type: ignore[assignment]
         lines: list[str] = []
         self.stmts(body.stmts[:-1] if body.stmts and body.stmts[-1] == A.Return(None) else body.stmts, 1, lines)
         lines = self.own_objects() + lines
@@ -453,6 +520,9 @@ class Emitter:
             if at in self.noreturn:
                 link = 'extern "C" __declspec(dllimport noreturn) ' if self.imported(at) else "__declspec(noreturn) "
             decls.append(f"{link}{type_name(r)} {name}({', '.join(type_name(p) + f' arg{k + 1}' for k, p in enumerate(ps))}{''.join(more)});")
+        decls += self.length_declarations()
+        if self.float_pairs and self.pairs:
+            decls.append("struct FloatPair { float x, y; };")
         if self.fabs:
             decls.append('extern "C" double fabs(double);')
         if self.breaks:

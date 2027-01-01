@@ -16,6 +16,7 @@ from typing import Callable, Iterable, Iterator
 
 from recon.core import budget
 from recon.core.analysis.dataflow import Abi
+from recon.core.canonical import digest
 from recon.core.emitter.cpp import Emitter, Unit
 from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
@@ -52,6 +53,8 @@ class Choice:
     undo: bool = True
     read_again: bool = False
     keep_reads: bool = False
+    name_calls: bool = False                     # a call's result among a call's arguments kept in a variable
+    float_pairs: bool = False                    # eight bytes only copied, as two floating values
     flips: tuple[int, ...] = ()                  # open signs taken the other way, by position
     #: callees read another way: (the callee's place in the order of first call, which of its alternatives)
     callees: tuple[tuple[int, int], ...] = ()
@@ -72,6 +75,10 @@ class Choice:
             out.append("read-again")
         if self.keep_reads:
             out.append("reads-kept")
+        if self.name_calls:
+            out.append("calls-named")
+        if self.float_pairs:
+            out.append("float-pairs")
         if self.unrotate != d.unrotate:
             out.append("guarded-do-while")
         if self.undo != d.undo:
@@ -170,6 +177,8 @@ class Generator:
         self._alternatives: list[tuple[Signature, ...]] | None = None
         self.open = 0                            # open signs of the canonical form
         self.compared = 0                        # its comparisons of order
+        self.nested = False                      # whether it writes a call among another's arguments
+        self.copies = False                      # whether it copies eight bytes from memory to memory
 
     def _results(self) -> list[tuple[Slot | None, Evidence]]:
         exits = [b.term for b in self.fn.blocks if b.term.kind in ("return", "tail")]
@@ -281,18 +290,25 @@ class Generator:
             self.open = len(signs)
         if c.flips:
             t = ty.Types(f, sig, callees, frozenset(signs[k] for k in c.flips if k < len(signs)), self.at)
-        body = structure(Builder(f, t, self.p.constant, c.read_again, c.keep_reads).flow(), c.style)
+        builder = Builder(f, t, self.p.constant, c.read_again, c.keep_reads, c.name_calls)
+        body = structure(builder.flow(), c.style)
         if c == Choice():
             self.compared = comparisons(body)
-        if body.digest() in seen:
+            self.nested = builder.nested
+        # two candidates are one when their trees are, and the emitter writes them the same way
+        key = digest([body.digest(), "float-pairs"]) if c.float_pairs else body.digest()
+        if key in seen:
             return None
-        seen.add(body.digest())
+        seen.add(key)
         rva = self.at - self.p.base
-        unit = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
-                       imported=lambda at: self.p.imported(at) is not None,
-                       inside=lambda at: self.p.image(at, 1) is not None).unit(body, rva)
+        emitter = Emitter(t, self.p.base, rva, names=self.p.name, thread_local=self.thread.holds if self.thread else lambda at: False,
+                          imported=lambda at: self.p.imported(at) is not None,
+                          inside=lambda at: self.p.image(at, 1) is not None, float_pairs=c.float_pairs)
+        unit = emitter.unit(body, rva)
+        if c == Choice():
+            self.copies = emitter.pairs
         verdict = self.verdicts.of(body, sig, self._called(callees, self.read_as(c)), size_of(t), objects_of(f))
-        return Candidate(c, unit, body, body.digest(), verdict, sig,
+        return Candidate(c, unit, body, key, verdict, sig,
                          tuple(sorted({*body.assumptions, *([ev.TRUTH] if ev.truths(body) else [])})),
                          tuple(sorted({*self.fn.assumptions, *f.assumptions})), f.history, t)
 
@@ -322,10 +338,15 @@ class Generator:
             *(replace(base, flips=(k,)) for k in range(min(self.open, MAX_FLIPS))),
             *([replace(base, flips=tuple(range(self.open)))] if self.open > 1 else []),
             replace(base, undo=False),
-            *(replace(base, result=k) for k in range(1, len(self.results))),
-            replace(base, keep_reads=True),
         ]
+        # two forms of writing, offered only where the canonical tree has what they change. Before the other results: a
+        # form of theirs that compiles to the same code comes first, and it returns what the code says best
+        written = [*([replace(base, name_calls=True)] if self.nested else []), *([replace(base, float_pairs=True)] if self.copies else [])]
         yield from single
+        yield from written
+        last = [*(replace(base, result=k) for k in range(1, len(self.results))), replace(base, keep_reads=True)]
+        yield from last
+        single += last
         # callees read as their callers or their own code leave open (asked for only now: it may read the callers)
         read = [replace(base, callees=((i, j),)) for i, alts in enumerate(self.alternatives()) for j in range(len(alts))]
         yield from read
@@ -349,6 +370,11 @@ class Generator:
         for x in read:                                                  # and with the forms of the first stage
             for a in single:
                 yield replace(a, callees=x.callees)
+        for x in written:                                               # those two with the other forms, after all else
+            for a in [*styles, *read]:
+                yield replace(a, name_calls=a.name_calls or x.name_calls, float_pairs=a.float_pairs or x.float_pairs)
+        if len(written) == 2:
+            yield replace(base, name_calls=True, float_pairs=True)
 
     def stages(self, keep_rejected: bool = False) -> Iterator[Report]:
         """What has been found after the first stage, and again after the second.

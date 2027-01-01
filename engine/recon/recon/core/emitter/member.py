@@ -213,7 +213,7 @@ class MemberEmitter(Emitter):
         # same guard around the calls that may throw (D-059)
         nx = " noexcept" if self.t.fn.noexcept else ""
         definition = "\n".join([f"{rt} {self.d.cls}::{self.d.method}({ps}){nx}", "{", *lines, "}"]) + "\n"
-        protos = []
+        protos = self.length_declarations()
         for at, name in sorted(self.callees.items()):
             s = self.t.callees[at]
             args = [self.type_name(self.t.ctype(self.t.slot(at, k, q))) for k, q in enumerate(s.params)]
