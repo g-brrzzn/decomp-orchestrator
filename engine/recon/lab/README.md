@@ -55,11 +55,20 @@ python lab/lab.py quick --data D --upstream E:\sd --jobs 8 [--sample 40] [--slow
 
 The analysis is dealt out among the processes, and what it learns of a project is kept under `D/knowledge`, filed by the
 image and by the code it was learnt with: a run after a change to the inference or to the search makes no normal form
-again. `run --fresh` uses nothing learnt before.
+again. `run --fresh` uses nothing learnt before. What the execution check said of each tree is kept as well, filed under
+everything it depends on, the check's own code included: running the trees is most of a search, and a search after a change
+elsewhere makes mostly the same ones.
 
 `quick` reconstructs a few functions of each project, always the same ones, and lists those that end at another level than in
 the project's last whole measurement (exit code 1 if one ends lower). It leaves out functions that took longer than
 `--slowest` seconds, so it is for use while working: a step is measured whole before it is recorded.
+
+### Another recipe
+
+`--recipe FILE` (with any command but `record`) compiles the projects, and the engine's source, with that recipe's options
+instead of the upstream one's. Give it a `--data` of its own, so that neither its images nor its runs mix with the others';
+the history is of the upstream recipe alone. `lab/recipes/msvc-19.16.27054-o1.json` is the same compiler optimising for
+size (`/O1`).
 
 ### Two sets of projects
 

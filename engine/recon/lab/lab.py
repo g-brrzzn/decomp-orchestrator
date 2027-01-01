@@ -639,6 +639,7 @@ def main() -> int:
     ap.add_argument("--data", required=True, type=Path)
     ap.add_argument("--upstream", type=Path)
     ap.add_argument("--project", action="append")
+    ap.add_argument("--recipe", type=Path, help="compile the projects, and the engine's source, as this recipe says (with a --data of its own)")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--max-bytes", type=int)
     ap.add_argument("--sample", type=int)
@@ -654,6 +655,11 @@ def main() -> int:
     ap.add_argument("--mapped", action="store_true", help="with record: runs given the map's functions (an engine that cannot find them itself)")
     ap.add_argument("--runs", help="with record: the last run to count, by its time stamp (default: the latest)")
     a = ap.parse_args()
+    if a.recipe:
+        if a.command == "record":
+            ap.error("the history is of one recipe")
+        global RECIPE
+        RECIPE = str(a.recipe.resolve())             # joined to the upstream checkout, an absolute path is itself
     if a.command == "record":
         if not a.engine or not a.label:
             ap.error("record needs --engine and --label")

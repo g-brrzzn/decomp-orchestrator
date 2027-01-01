@@ -15,12 +15,12 @@ orders of magnitude only. Since `7a2f884` the whole-program analysis is done onc
 
 What stops these functions decides the next step, so these numbers are the engine's best case.
 
-| | `b471e66`: upstream's engine, before this branch | `b717ef5` | times |
+| | `b471e66`: upstream's engine, before this branch | `89a2f47` | times |
 |---|---:|---:|---:|
-| byte-matched functions, of 1,986 | 436 (22.0%) | 996 (50.2%) | 2.3x |
-| bytes byte-matched, of 344,706 | 7,794 (2.3%) | 42,592 (12.4%) | 5.5x |
-| functions with source, of 1,986 | 680 (34.2%) | 1,919 (96.6%) | 2.8x |
-| bytes with source, of 344,706 | 19,947 (5.8%) | 273,492 (79.3%) | 13.7x |
+| byte-matched functions, of 1,986 | 436 (22.0%) | 1,002 (50.5%) | 2.3x |
+| bytes byte-matched, of 344,706 | 7,794 (2.3%) | 43,238 (12.5%) | 5.5x |
+| functions with source, of 1,986 | 680 (34.2%) | 1,936 (97.5%) | 2.8x |
+| bytes with source, of 344,706 | 19,947 (5.8%) | 283,920 (82.4%) | 14.2x |
 | functions byte-matched by the first and not by the last | | 0 | |
 
 ### Step by step
@@ -43,52 +43,53 @@ What stops these functions decides the next step, so these numbers are the engin
 | 2026-12-31 | `7cfe00c` | two floats moved as one are two | image | 996 (+0), 50.2% | 0 | 96.6% | 79.3% | 21 of 809 | 1 of 1199 | 108 min |
 | 2026-12-31 | `10b0da9` | a last jump takes what the calls beside it take | image | 996 (+0), 50.2% | 0 | 96.6% | 79.3% | 21 of 809 | 1 of 1200 | 116 min |
 | 2026-12-31 | `b717ef5` | a call that never comes back says nothing of its result | image | 996 (+0), 50.2% | 0 | 96.6% | 79.3% | 21 of 809 | 1 of 1200 | 107 min |
+| 2026-12-31 | `89a2f47` | arguments whose place is reused, switches without one guard, floating values held as integers | image | 1002 (+6), 50.5% | 0 | 97.5% | 82.4% | 21 of 821 | 1 of 1215 | 120 min |
 
 ### Latest
 
-Engine `b717ef5`, 2026-12-31: a call that never comes back says nothing of its result. *Was*: at `b471e66`, 2026-12-09.
+Engine `89a2f47`, 2026-12-31: arguments whose place is reused, switches without one guard, floating values held as integers. *Was*: at `b471e66`, 2026-12-09.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| zlib | 66 | 17, 25.8% (was 9.1%) | 93.9% (was 31.8%) | 51.0% | 0 of 0 | 0 of 0 | 6 min |
-| lua | 348 | 121, 34.8% (was 8.9%) | 96.8% (was 12.4%) | 74.2% | 0 of 0 | 0 of 0 | 23 min |
-| tinyxml2 | 387 | 221, 57.1% (was 19.9%) | 99.7% (was 24.0%) | 99.4% | 0 of 202 | 0 of 310 | 8 min |
-| box2d | 690 | 349, 50.6% (was 24.5%) | 96.7% (was 43.6%) | 80.0% | 5 of 277 | 0 of 516 | 58 min |
-| pugixml | 495 | 288, 58.2% (was 30.9%) | 94.3% (was 44.8%) | 85.3% | 16 of 330 | 1 of 374 | 11 min |
-| **all** | 1986 | 996, 50.2% | 96.6% | 79.3% | 21 of 809 | 1 of 1200 | 107 min |
+| zlib | 66 | 17, 25.8% (was 9.1%) | 95.5% (was 31.8%) | 64.9% | 0 of 0 | 0 of 0 | 9 min |
+| lua | 348 | 121, 34.8% (was 8.9%) | 97.1% (was 12.4%) | 74.6% | 0 of 0 | 0 of 0 | 26 min |
+| tinyxml2 | 387 | 221, 57.1% (was 19.9%) | 99.7% (was 24.0%) | 99.4% | 0 of 202 | 0 of 310 | 9 min |
+| box2d | 690 | 350, 50.7% (was 24.5%) | 97.4% (was 43.6%) | 82.7% | 5 of 279 | 0 of 521 | 64 min |
+| pugixml | 495 | 293, 59.2% (was 30.9%) | 96.4% (was 44.8%) | 89.5% | 16 of 340 | 1 of 384 | 12 min |
+| **all** | 1986 | 1002, 50.5% | 97.5% | 82.4% | 21 of 821 | 1 of 1215 | 120 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
 | 1-32 | 669 | 93.0% | 99.6% |
-| 33-128 | 710 | 44.6% | 99.0% |
-| 129-512 | 477 | 11.3% | 93.9% |
-| 513+ | 130 | 2.3% | 78.5% |
+| 33-128 | 710 | 45.1% | 99.4% |
+| 129-512 | 477 | 11.9% | 96.0% |
+| 513+ | 130 | 2.3% | 81.5% |
 
 | no source because | functions |
 |---|---:|
-| `CALLEE_SIGNATURE_UNKNOWN` | 19 |
 | `READS_A_LOCATION_NOBODY_SET` | 11 |
-| `BUDGET_EXHAUSTED` | 9 |
-| `STACK_ARGUMENTS` | 7 |
+| `STACK_ARGUMENTS` | 10 |
+| `CALLEE_SIGNATURE_UNKNOWN` | 7 |
+| `BUDGET_EXHAUSTED` | 5 |
 | `VECTOR_VALUE` | 5 |
-| `NOT_EQUIVALENT` | 3 |
 | `CONFLICTING_TYPES` | 2 |
 | `CONVERSION` | 2 |
-| `EXIT_SWITCH` | 2 |
 | `FLOAT_LITERAL` | 2 |
+| `NOT_FOUND` | 2 |
+| `PARAMETER_IN_TWO_LOCATIONS` | 2 |
 
 | compiled, but this many instructions away | functions |
 |---|---:|
-| 1 | 58 |
+| 1 | 60 |
 | 2-4 | 110 |
-| 5-16 | 332 |
-| 17+ | 415 |
+| 5-16 | 335 |
+| 17+ | 422 |
 
 ## Projects held out
 
 Never looked at to decide a change: what to expect of an executable the engine has not seen. When a held-out function is studied to fix the engine, its project moves to the table above and another takes its place.
 
-| | `b471e66`: upstream's engine, before this branch | `b717ef5` | times |
+| | `b471e66`: upstream's engine, before this branch | `89a2f47` | times |
 |---|---:|---:|---:|
 | byte-matched functions, of 839 | 306 (36.5%) | 415 (49.5%) | 1.4x |
 | bytes byte-matched, of 124,457 | 3,168 (2.5%) | 8,244 (6.6%) | 2.6x |
@@ -108,18 +109,19 @@ Never looked at to decide a change: what to expect of an executable the engine h
 | 2026-12-31 | `7cfe00c` | two floats moved as one are two | image | 415 (+0), 49.5% | 0 | 85.8% | 53.4% | 9 of 249 | 0 of 331 | 19 min |
 | 2026-12-31 | `10b0da9` | a last jump takes what the calls beside it take | image | 415 (+0), 49.5% | 0 | 86.3% | 53.6% | 9 of 249 | 0 of 331 | 21 min |
 | 2026-12-31 | `b717ef5` | a call that never comes back says nothing of its result | image | 415 (+0), 49.5% | 0 | 86.3% | 53.6% | 9 of 249 | 0 of 331 | 20 min |
+| 2026-12-31 | `89a2f47` | arguments whose place is reused, switches without one guard, floating values held as integers | image | 415 (+0), 49.5% | 0 | 86.3% | 53.6% | 9 of 249 | 0 of 331 | 22 min |
 
 ### Latest
 
-Engine `b717ef5`, 2026-12-31: a call that never comes back says nothing of its result. *Was*: at `b471e66`, 2026-12-31.
+Engine `89a2f47`, 2026-12-31: arguments whose place is reused, switches without one guard, floating values held as integers. *Was*: at `b471e66`, 2026-12-31.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| zstd | 134 | 48, 35.8% (was 24.6%) | 76.1% (was 32.1%) | 46.1% | 0 of 0 | 0 of 0 | 2 min |
+| zstd | 134 | 48, 35.8% (was 24.6%) | 76.1% (was 32.1%) | 46.1% | 0 of 0 | 0 of 0 | 3 min |
 | blake3 | 18 | 3, 16.7% (was 0.0%) | 55.6% (was 5.6%) | 59.8% | 0 of 0 | 0 of 0 | 6 min |
-| luau | 400 | 281, 70.2% (was 59.2%) | 95.8% (was 64.2%) | 59.4% | 9 of 249 | 0 of 331 | 5 min |
-| sqlite | 287 | 83, 28.9% (was 12.5%) | 79.8% (was 15.3%) | 51.2% | 0 of 0 | 0 of 0 | 6 min |
-| **all** | 839 | 415, 49.5% | 86.3% | 53.6% | 9 of 249 | 0 of 331 | 20 min |
+| luau | 400 | 281, 70.2% (was 59.2%) | 95.8% (was 64.2%) | 59.4% | 9 of 249 | 0 of 331 | 6 min |
+| sqlite | 287 | 83, 28.9% (was 12.5%) | 79.8% (was 15.3%) | 51.2% | 0 of 0 | 0 of 0 | 7 min |
+| **all** | 839 | 415, 49.5% | 86.3% | 53.6% | 9 of 249 | 0 of 331 | 22 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
