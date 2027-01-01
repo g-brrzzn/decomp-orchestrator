@@ -113,6 +113,25 @@ engine gains 3 functions and loses none (26 min 37 s for all eleven projects, wi
 What stops the most functions there now: in the studied projects, 14 with a callee's signature not known, 11 that read a
 location nobody set, and 10 out of budget; in the held-out ones, 58 with a callee's signature not known.
 
+With the callees' signatures of D-081, both compilers, each against its run before (26 min 18 s on 19.44 and 29 min 23 s on
+19.16, every function analysed again):
+
+| | 19.16 before | 19.16 after | 19.44 before | 19.44 after |
+|---|---:|---:|---:|---:|
+| studied projects, byte-matched | 57.3% | 57.5% | 52.6% | 52.9% |
+| with source | 98.4% | 98.4% | 97.7% | 98.0% |
+| bytes with source | 87.9% | 88.1% | 84.8% | 86.4% |
+| held-out projects, byte-matched | 50.7% | 55.9% | 48.6% | 53.5% |
+| with source | 88.7% | 94.9% | 88.7% | 93.8% |
+| bytes with source | 58.6% | 75.1% | 51.7% | 65.4% |
+| functions up, down a level | | 91, 8 | | 86, 8 |
+| at the same level, nearer, farther | | 62, 12 | | 82, 13 |
+
+Held-out functions stopped by a callee's signature on 19.44 went from 58 to 8. Of the 8 functions that went down with each
+compiler, 7 are held-out. All 8 on 19.16 and 7 on 19.44 had source that did not match and now have none: a callee is read
+another way, and the function then reads a place nobody set, passes arguments on the stack in a jump, or joins two values
+(`READS_A_LOCATION_NOBODY_SET`, `STACK_ARGUMENTS`, `OPERATION_CAT`). One on 19.44 was byte-matched and now only compiles.
+
 ### Two sets of projects
 
 The five projects of the measurements below are the ones the engine is developed on: what stops their functions decides

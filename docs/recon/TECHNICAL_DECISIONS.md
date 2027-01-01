@@ -837,3 +837,21 @@ Three forms of MSVC 19.44 that 19.16 does not write, each found from what stoppe
 
 Infinity and the plain NaN are written as the expressions the compiler folds to them (`1e300 * 1e300`, `__builtin_nan("0")`).
 A NaN with anything else in its low bits is still refused.
+
+## D-081 · 2027-01-01 · A callee's signature: fewer functions without one, and its callers read without it
+A function that cannot be read used to leave every function that calls it without source, and those that call these. Few roots
+stopped many functions, and each was one of these.
+
+- **Merges that merge only each other and one value** are that value (`ir/build.py`). Two loops one way into the other leave
+  such a web for every register the function does not touch, and it was taken to change what it must preserve.
+- **A byte put over what a call left** (`mov dl, 48` before `memset`) is all the argument there is.
+- **Two results, and which is returned is not told by the code.** A caller that uses one place and not the other says it.
+- **The first reading of a cycle** was that each member returns an integer, so members that use a floating result never got a
+  reading. It now leaves that to the caller's use. A cycle of 23 functions in pugixml has signatures with it.
+- **A parameter used as a byte** is wider in a caller that puts a constant other than zero in the whole register: for a `char` the
+  compiler writes the low byte alone.
+- **When a function still has no signature, its callers read it from their own calls**, as a call through a pointer is read
+  (D-073): the arguments set there, and the result used. The source says so (`callee-read-from-its-calls`). It is refused when
+  a call sets no argument and the first place still holds what the caller was given: that may be handed on, and it would be a
+  guess to say it is not. An argument after the last one set may be missed in the same way, as with calls through pointers, and
+  the execution check does not see it. The function itself stays without a signature, and its reason is kept.

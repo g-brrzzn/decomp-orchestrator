@@ -24,7 +24,7 @@ from recon.core.inference import types as ty
 from recon.core.inference.dispatch import constants, switches
 from recon.core.inference.locals import objects_of
 from recon.core.inference.signature import INT, Convention, Evidence, NotReconstructed, Signature, Slot
-from recon.core.inference.sites import call_sites, caller_set, computed_width, direct_callees, indirect_signatures, is_variadic  # noqa: F401
+from recon.core.inference.sites import SHOWN, call_sites, caller_set, computed_width, direct_callees, indirect_signatures, is_variadic, shown_signature  # noqa: F401
 from recon.core.inference.whole import FN_CACHE, STATS, Program, _digest, _shape, ir_nodes, open_slot  # noqa: F401
 from recon.core.ir import idioms
 from recon.core.ir.build import UNCAUGHT
@@ -376,6 +376,8 @@ class Generator:
         for _b, o in f.ops():
             if o.kind == "call" and not isinstance(o.args[0], Const):
                 callees[o.attr("site")] = sites[o.attr("site")[1]]
+        if any(SHOWN in s.evidence for s in callees.values()):
+            f = replace(f, assumptions=(*f.assumptions, "callee-read-from-its-calls"))
         return f, Signature(slots, result, (("result", why.value),)), callees
 
     def make(self, c: Choice, seen: set[str]) -> Candidate | None:

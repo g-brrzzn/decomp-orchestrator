@@ -402,8 +402,23 @@ def substitute(fn: Fn, sub: dict[int, Arg], drop_phis: set[int]) -> Fn:
     return replace(fn, types=types, blocks=blocks)
 
 
+def _one_value_webs(args: dict[int, list[Arg]]) -> list[tuple[list[int], Arg]]:
+    """The sets of phis that merge nothing but each other and one value, with that value. `args`: each phi's arguments."""
+    nodes = sorted(args)
+    place = {v: k for k, v in enumerate(nodes)}
+    inner = [[place[x] for x in args[v] if x in place] for v in nodes]  # type: ignore[index]
+    out = []
+    for c in graph.strongly_connected(inner):
+        web = {nodes[k] for k in c}
+        outside = {x for v in web for x in args[v]} - web
+        if len(web) > 1 and len(outside) == 1:
+            out.append((sorted(web), outside.pop()))
+    return out
+
+
 def simplify_phis(fn: Fn) -> Fn:
-    """A phi whose arguments are one value (or itself) is that value; a phi nothing uses goes."""
+    """A phi whose arguments are one value (or itself) is that value, and so are phis that are only each other's and one
+    value's (loops one way into the other leave such a web); a phi nothing uses goes."""
     sub: dict[int, Arg] = {}
     dead: set[int] = set()
 
@@ -422,6 +437,10 @@ def simplify_phis(fn: Fn) -> Fn:
             vals = {final(v) for _k, v in p.args} - {p.id}
             if len(vals) == 1:
                 sub[p.id] = vals.pop()
+                changed = True
+        if not changed:
+            for web, v in _one_value_webs({p.id: [final(x) for _k, x in p.args] for p in phis if p.id not in sub}):
+                sub.update(dict.fromkeys(web, v))
                 changed = True
     left = [p for p in phis if p.id not in sub]
     by = {p.id: p for p in left}

@@ -14,7 +14,7 @@ from recon.core.analysis import graph
 from recon.core.inference.signature import FLOAT, INT, CalleeOf, Convention, NotReconstructed, Signature, Slot
 from recon.core.inference import dispatch as dp
 from recon.core.inference import locals as fr
-from recon.core.inference.sites import Written, caller_set, is_variadic, outgoing, variadic_site
+from recon.core.inference.sites import Written, byte_over_rest, caller_set, is_variadic, outgoing, variadic_site
 from recon.core.ir import memory as mem
 from recon.core.ir import passes
 from recon.core.ir.build import UNCAUGHT, drop_dead, simplify_phis, substitute
@@ -131,10 +131,10 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
     def per_site(o: Op, s: Signature) -> Signature:
         """A call of a variadic function: what this call passes (`sites.variadic_site`)."""
         if not asked:
-            d = {v: x for v, (_b, x) in fn.defining().items()}
-            asked.extend((d, caller_set(fn, conv, d), Written(fn, d)))
+            asked.extend((defining, caller_set(fn, conv, defining), Written(fn, defining)))
         return variadic_site(fn, conv, o, s, *asked)
 
+    defining = {v: x for v, (_b, x) in fn.defining().items()}
     places: dict[int, int] = {}                  # an offset of the frame -> its address, made for what a call reads there
 
     def arguments(s: Signature, names, args, ops: list[Op], at, sp: int | None = None) -> list[Arg]:
@@ -154,7 +154,9 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                 ops.append(Op("load", (v,), (places[off],), (("passed", v),), (), at))
                 out.append(v)
                 continue
-            out.append(e.low(have[conv.place(k, p.kind)], p.width, ops, at))
+            a = have[conv.place(k, p.kind)]
+            byte = byte_over_rest(fn, conv, defining, a) if p.kind == INT and p.width > 8 else None
+            out.append(e.low(a if byte is None else byte, p.width, ops, at))
         return out
 
     for b in fn.blocks:

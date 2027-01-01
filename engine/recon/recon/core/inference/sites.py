@@ -63,6 +63,32 @@ def _byte_given(fn: Fn, d: dict, o: Op) -> bool:
     return o.kind == "and" and o.args[1] == Const((1 << w) - 256, w)
 
 
+def byte_over_rest(fn: Fn, conv: Convention, d: dict, v: Arg) -> Arg | None:
+    """The low byte of `v` (as wide as `v`, nothing above the byte) when that is all the function sets of it, the rest being
+    what an earlier call left there (`mov dl, 48` before a call of `memset`, which reads no more); else None."""
+    o = d.get(v) if isinstance(v, int) else None
+    if not isinstance(o, Op) or o.kind != "or" or not _byte_given(fn, d, o):
+        return None
+    rest, byte = next((x, y) for x, y in (o.args, o.args[::-1]) if isinstance(d.get(x), Op) and _byte_given(fn, d, d[x]))
+    return byte if _left_by_calls(conv, d, d[rest].args[0]) else None
+
+
+def _left_by_calls(conv: Convention, d: dict, v: Arg) -> bool:
+    """Whether the value is, on every way, what some call left in a location no result goes to."""
+    todo, seen = [v], set()
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        p = d.get(x) if isinstance(x, int) else None
+        if isinstance(p, Phi):
+            todo += [a for _k, a in p.args]
+        elif not isinstance(p, Op) or p.kind != "call" or dict(zip(p.defs, p.attr("defs") or ())).get(x) in (None, conv.result_int, conv.result_float):  # type: ignore[call-overload]
+            return False
+    return True
+
+
 def caller_set(fn: Fn, conv: Convention, d: dict) -> Callable[[Arg, str], bool]:
     """Whether a value in an argument location at a call site is one the caller put there of its own: a constant, or a
     value it computed, or an entry value it moved here from another location. Not an entry value it merely passes on, not an undefined one, and not what an earlier call left: the
@@ -353,6 +379,36 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False, returned:
     return read | {v: replace(shown[at], result=None) for v in silent if (at := _path(d, v)) in shown}
 
 
+
+
+#: the evidence of a signature read from one function's calls alone, its own code being none the engine can read
+SHOWN = ("callee", "SITE")
+
+
+def shown_signature(fn: Fn, conv: Convention, at: int) -> Signature | None:
+    """What the calls `fn` makes of the function at `at` show of its signature, each read as a call through a value is; None
+    when they show nothing, or when one sets no argument and leaves in the first place what `fn` itself was given: that may
+    be handed on, and nothing here says whether it is. Of several calls, the one that sets the fewest arguments says how
+    many there are."""
+    first = {v for n, v in fn.params if n in conv.slots[0]}
+    top = max(fn.types, default=-1) + 1
+    types = dict(fn.types)
+    calls: dict[int, tuple[Arg, ...]] = {}       # a value of its own for each call's target -> what its argument places hold
+
+    def one(o):
+        if o.kind not in ("call", "tail") or not o.args or o.args[0] != Const(at, 64):
+            return o
+        v = top + len(calls)
+        calls[v], types[v] = o.args[1:1 + len(o.attr("args") or ())], 64
+        return replace(o, args=(v, *o.args[1:]))
+    blocks = tuple(replace(b, ops=tuple(map(one, b.ops)), term=one(b.term)) for b in fn.blocks)
+    through = indirect_signatures(replace(fn, blocks=blocks, types=types), conv, tails=True)
+    found = [through[v] for v in calls if v in through]
+    if not found or any(v in through and not through[v].params and first & set(places) for v, places in calls.items()):
+        return None
+    n = min(len(s.params) for s in found)
+    params = tuple(max((s.params[k] for s in found), key=lambda p: p.width) for k in range(n))
+    return Signature(params, next((s.result for s in found if s.result is not None), None), (SHOWN,))
 
 
 #: the evidence a declaration of a variadic function carries: its parameters are the fixed ones

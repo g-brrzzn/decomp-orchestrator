@@ -17,7 +17,7 @@ from recon.core.analysis.dataflow import Abi
 from recon.core.inference import lower as lw
 from recon.core.inference import signature as sg
 from recon.core.inference.signature import INT, Convention, NotReconstructed, Signature, Slot
-from recon.core.inference.sites import VARIADIC, Written, call_sites, direct_callees, indirect_signatures, is_variadic, outgoing, stacked
+from recon.core.inference.sites import VARIADIC, Written, call_sites, direct_callees, indirect_signatures, is_variadic, outgoing, shown_signature, stacked
 from recon.core.ir.model import QUESTIONS, Arg, Const, Fn, Op, Phi
 from recon.core.knowledge import MISSING, wait_for
 
@@ -50,6 +50,9 @@ OR_RESULT = "or-result"
 #: evidence of a 32-bit result whose code leaves all 64 bits of the location computed, the upper half zero: the wider
 #: reading ("kind:width"), which a caller that uses the upper half takes (no caller may use that of a 32-bit result)
 OR_WIDER = "or-wider"
+#: evidence of a result its own code does not tell from what it left in the other result location ("kind:width"), which a
+#: caller that uses that location and not the result's takes
+OR_OTHER = "or-other"
 #: refusals of a reading of a function's results that say the reading contradicts its code, not that the code is beyond
 #: the engine
 CONTRADICTED = frozenset({"PARAMETER_IN_TWO_LOCATIONS"})
@@ -82,7 +85,12 @@ def _results_used(fn: Fn, conv) -> set[tuple[int, str]]:
 
 def open_slot(s: Signature) -> Slot | None:
     """The other result a signature's evidence leaves open: one where it says none, or a wider one."""
-    other = dict(s.evidence).get(OR_RESULT if s.result is None else OR_WIDER)
+    return _evident(s, OR_RESULT if s.result is None else OR_WIDER)
+
+
+def _evident(s: Signature, name: str) -> Slot | None:
+    """The result the signature's evidence of that name says."""
+    other = dict(s.evidence).get(name)
     if other is None:
         return None
     kind, width = other.split(":")
@@ -114,6 +122,8 @@ class Reading:
         self._used: set[tuple[int, str]] | None = None
         self.taken: set[int] = set()
         self._more: dict[int, tuple[Slot, ...]] | None = None
+        self._whole: dict[int, set[int]] | None = None
+        self._shown: dict[int, Signature | None] = {}
         self._takes: dict[int, int] = {}         # a callee -> the most arguments a call here sets (`Unset.short`)
 
     def _passed(self, at: int) -> tuple[Slot, ...]:
@@ -134,22 +144,51 @@ class Reading:
                     self._more[o.args[0].value] = tuple(slots[:n]) if old is None else old[: n]
         return self._more.get(at, ())
 
+    def _whole_constants(self, at: int) -> set[int]:
+        """The argument positions some call here of the function at `at` sets to a constant other than zero with the whole
+        register: one of a byte is given in the low byte alone (`mov dl, 5`), so the parameter is wider than that."""
+        if self._whole is None:
+            place = {i: k for k, (i, _f) in enumerate(self.p.conv.slots)}
+            self._whole = {}
+            for _b, o in self.fn.ops():
+                if o.kind == "call" and isinstance(o.args[0], Const):
+                    self._whole.setdefault(o.args[0].value, set()).update(
+                        place[n] for n, v in zip(o.attr("args") or (), o.args[1:]) if n in place and isinstance(v, Const) and v.value)  # type: ignore[call-overload]
+        return self._whole.get(at, set())
+
+    def _shown_here(self, at: int) -> Signature | None:
+        """A function whose own code says nothing, by what the calls here show of it."""
+        if at not in self._shown:
+            self._shown[at] = shown_signature(self.fn, self.p.conv, at)
+        return self._shown[at]
+
+    def _uses(self, at: int, slot: Slot) -> bool:
+        """Whether the function really uses what its calls of the one at `at` leave where such a result goes."""
+        if self._used is None:
+            self._used = _results_used(self.fn, self.p.conv)
+        return (at, self.p.conv.result(slot.kind)) in self._used
+
     def __call__(self, t: Const) -> Signature | None:
         s = self.p.callee(t)
-        if s is not None and len(s.params) == len(self.p.conv.slots) and not is_variadic(s) and self._passed(t.value):
+        if s is None:
+            return self._shown_here(t.value)
+        if any(p == BYTE for p in s.params) and self.p.declaration(t.value) is None:
+            whole = self._whole_constants(t.value)
+            s = Signature(tuple(Slot(INT, 32) if p == BYTE and k in whole else p for k, p in enumerate(s.params)), s.result, s.evidence)
+        other = _evident(s, OR_OTHER)
+        if s.result is not None and other is not None and self._uses(t.value, other) and not self._uses(t.value, s.result):
+            return _returning(s, other)
+        if len(s.params) == len(self.p.conv.slots) and not is_variadic(s) and self._passed(t.value):
             s = Signature((*s.params, *self._passed(t.value)), s.result, s.evidence)
-        if s is not None and t.value in self._takes:
+        if t.value in self._takes:
             s = Signature(s.params[:self._takes[t.value]], s.result, s.evidence)
-        slot = open_slot(s) if s is not None else None
-        if s is None or slot is None:
+        slot = open_slot(s)
+        if slot is None:
             return s
         if t.value in self.taken:
             return _returning(s, slot)
-        if s.result is None:
-            if self._used is None:
-                self._used = _results_used(self.fn, self.p.conv)
-            if (t.value, self.p.conv.result(slot.kind)) in self._used:
-                return _returning(s, slot)
+        if s.result is None and self._uses(t.value, slot):
+            return _returning(s, slot)
         return s
 
     def take(self, refused: NotReconstructed) -> bool:
@@ -175,6 +214,8 @@ class Reading:
         return bool(more or fewer)
 
 
+#: a parameter its function uses a byte of
+BYTE = Slot(INT, 8)
 #: what the question whether an exception arrives takes and answers (`ir/catching.py`); no name the source can call
 ASKED = ("", Signature((), Slot(INT, 8), (("declared", "catch"),)))
 
@@ -222,7 +263,8 @@ class Program:
         self._callers: dict[int, tuple[int, ...]] | None = None
         self._assumed: dict[int, Signature | None] = {}     # members of the cycle being solved
         self._inferring = 0
-        self._start = Signature((), Slot(INT, 64))
+        # what a member of a cycle is taken to be before it is read: returning what its caller uses
+        self._start = Signature((), Slot(INT, 64), ((OR_OTHER, f"{sg.FLOAT}:64"),))
         self.stats: dict[str, int] = dict.fromkeys(STATS, 0)
 
     # -- the store ---------------------------------------------------------------------------------
@@ -778,6 +820,8 @@ class Program:
             # the function's own code leaves open whether it returns: a caller that uses what it leaves is the evidence
             other = next((r for r, _w in results[k + 1:] if r is not None), None) if result is None and why is sg.Evidence.AMBIGUOUS else None
             more = ((OR_RESULT, f"{other.kind}:{other.width}"),) if other is not None else self._left_open(fn, resolve, result)
+            if result is not None and why is sg.Evidence.AMBIGUOUS:
+                more += tuple((OR_OTHER, f"{r.kind}:{r.width}") for r, _w in results[k + 1:] if r is not None and r.kind != result.kind)[:1]
             try:
                 _low, slots = lw.lower(fn, self.conv, self.abi, resolve, result, signature_only=True)
             except lw.Variadic as e:
