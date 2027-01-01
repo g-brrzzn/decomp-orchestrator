@@ -276,14 +276,21 @@ def settle(fn: Fn, conv: Convention, abi, stack: tuple[Slot, ...]) -> Fn:
         if not any(start <= lo < end for start, end in objects.items()):
             spans.append((lo, hi))
     first = abi.word + abi.home
-    for lo, hi in mem.intervals(spans):
-        got = _promoted(fn, f, Cell(lo, hi), conv, abi, stack)
+    written = _written_for_calls(fn, f)          # before any place is a value and its writes are gone
+    cells = mem.intervals(spans)
+    for lo, hi in cells:
+        got = _promoted(fn, f, Cell(lo, hi), conv, abi, stack, written)
         if got is not None:
             fn = got
-        elif lo >= first:
-            raise NotReconstructed("STACK_ARGUMENTS")
-        else:
+        elif lo < first:
             objects[lo] = hi
+        else:
+            # an argument's place the compiler put to another use once it had read the argument, with other widths or in
+            # parts: an object of one word that starts as what was given (`_given`), with nothing else in that word
+            word = lo - (lo - first) % abi.word
+            if hi > word + abi.word or sum(a < word + abi.word and word < z for a, z in cells) > 1:
+                raise NotReconstructed("STACK_ARGUMENTS")
+            objects[word] = word + abi.word
     return _objects(*_given(fn, objects, conv, abi, stack))
 
 
@@ -307,7 +314,7 @@ def _given(fn: Fn, objects: dict[int, int], conv: Convention, abi, stack: tuple[
     return replace(fn, params=tuple(params), types=e.types, blocks=(replace(b0, ops=(*start, *b0.ops)), *fn.blocks[1:])), objects
 
 
-def _promoted(fn: Fn, f: _Frame, c: Cell, conv: Convention, abi, stack: tuple[Slot, ...]) -> Fn | None:
+def _promoted(fn: Fn, f: _Frame, c: Cell, conv: Convention, abi, stack: tuple[Slot, ...], written: dict) -> Fn | None:
     """The place as a value, or None when it is not one (parts of it are written, or it is read before it is set)."""
     w = 8 * (c.hi - c.lo)
     first = abi.word + abi.home
@@ -320,7 +327,7 @@ def _promoted(fn: Fn, f: _Frame, c: Cell, conv: Convention, abi, stack: tuple[Sl
     if any(mine(o) and o.kind == "store" and fn.width(o.args[1]) != w for _b, o in fn.ops()):
         return None
     order = graph.reverse_postorder(fn.succ, 0)
-    _refuse_unread(fn, mine, order, c, abi)
+    _refuse_unread(fn, mine, order, c, abi, written)
     e = _Values(fn)
     params = fn.params
     start: list[Op] = []
@@ -366,20 +373,46 @@ def _promoted(fn: Fn, f: _Frame, c: Cell, conv: Convention, abi, stack: tuple[Sl
     return None if unset else out
 
 
-def _may_pass(o: Op, at: int, abi) -> bool:
+def _written_for_calls(fn: Fn, f: _Frame) -> dict[tuple[int, ...], set[int]]:
+    """For each call, by its place in the code: the places of the frame written on some way to it since the call before."""
+    ends: dict[int, set[int]] = {b: set() for b in range(len(fn.blocks))}
+    preds, order = fn.preds(), graph.reverse_postorder(fn.succ, 0)
+    out: dict[tuple[int, ...], set[int]] = {}
+    changed = True
+    while changed:
+        changed = False
+        for b in order:
+            now = set().union(*(ends[p] for p in preds[b]))
+            for o in fn.blocks[b].ops:
+                if o.kind == "call":
+                    out.setdefault(o.at, set()).update(now)
+                    now = set()
+                elif o.kind == "store" and o.args[0] in f.off:
+                    now.add(f.off[o.args[0]])  # type: ignore[index]
+            if now != ends[b]:
+                ends[b], changed = now, True
+    return out
+
+
+def _may_pass(o: Op, at: int, abi, written: dict) -> bool:
     """Whether the place may be an argument on the stack of the call, past those it is known to take: one that takes fewer
-    than the registers hold has none there."""
+    than the registers hold has none there. A call writes all it passes, once the call before it is done, so one argument
+    word between those and the place that nothing wrote since then says the place is none: a variable that only an
+    unwinder reads."""
     sp = o.attr("sp")
     if o.kind != "call" or not isinstance(sp, int):
         return False
     k, rest = divmod(at - sp, abi.word)
     known = len(o.args) - 1
-    return not rest and abi.home // abi.word <= known <= k
+    if rest or not abi.home // abi.word <= known <= k:
+        return False
+    return all(sp + j * abi.word in written.get(o.at, ()) for j in range(known, k))
 
 
-def _refuse_unread(fn: Fn, mine, order: list[int], c: Cell, abi) -> None:
+def _refuse_unread(fn: Fn, mine, order: list[int], c: Cell, abi, written: dict) -> None:
     """Every write of the place is read on some way from it. One that is not may be an argument on the stack of a call
-    whose signature does not say so. (A register argument kept in its own home slot is no argument of anything.)"""
+    whose signature does not say so: a call the write reaches, before the place is written again. (A register argument
+    kept in its own home slot is no argument of anything.)"""
     live = {b: False for b in order}             # at the start of a block: the place is read before it is written
     if abi.word <= c.lo < abi.word + abi.home:
         return
@@ -396,11 +429,29 @@ def _refuse_unread(fn: Fn, mine, order: list[int], c: Cell, abi) -> None:
                 live[b] = changed = True
     for b in order:
         now = any(live[s] for s in succ[b])
-        for o in reversed(fn.blocks[b].ops):
-            if mine(o):
-                if o.kind == "store" and not now and any(_may_pass(x, c.lo, abi) for _b, x in fn.ops()):
+        ops = fn.blocks[b].ops
+        for i in range(len(ops) - 1, -1, -1):
+            if mine(ops[i]):
+                if ops[i].kind == "store" and not now and _reaches_call(fn, mine, b, i + 1, c.lo, abi, written):
                     raise NotReconstructed("STACK_ARGUMENTS")
-                now = o.kind == "load"
+                now = ops[i].kind == "load"
+
+
+def _reaches_call(fn: Fn, mine, b: int, i: int, at: int, abi, written: dict) -> bool:
+    """Whether from operation `i` of block `b` a call the place may be an argument of comes before the place is written."""
+    succ = fn.succ
+    work, seen = [(b, i)], set()
+    while work:
+        b, i = work.pop()
+        for o in fn.blocks[b].ops[i:]:
+            if mine(o) and o.kind == "store":
+                break
+            if _may_pass(o, at, abi, written):
+                return True
+        else:
+            work += [(s, 0) for s in succ[b] if s not in seen]
+            seen.update(succ[b])
+    return False
 
 
 def _objects(fn: Fn, objects: dict[int, int]) -> Fn:

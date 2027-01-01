@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Callable
 
+from recon.core.analysis import graph
 from recon.core.inference import signature as sg
 from recon.core.inference.shapes import INT, Convention, Signature, Slot, outgoing
 from recon.core.ir.model import Arg, Const, Fn, Op, Phi
@@ -205,6 +206,19 @@ def _path(d: dict, a: Arg, depth: int = 16) -> object:
     return (o.kind, *(_path(d, x, depth - 1) for x in o.args))
 
 
+def _through_merges(d: dict, values) -> set:
+    """The values, and every value that comes to one of them through merges."""
+    out = {a for a in values if isinstance(a, int)}
+    work = [v for v in out if isinstance(d.get(v), Phi)]
+    while work:
+        for _k, a in d[work.pop()].args:
+            if isinstance(a, int) and a not in out:
+                out.add(a)
+                if isinstance(d.get(a), Phi):
+                    work.append(a)
+    return out
+
+
 def _spare(conv: Convention, have: dict[str, Arg], came: dict[Arg, str], last: int) -> bool:
     """Whether the last argument location only holds a copy of a value the function was given in a location that has since
     been put to another use, when an earlier argument is that value already: the copy it worked with, or what let two
@@ -215,7 +229,7 @@ def _spare(conv: Convention, have: dict[str, Arg], came: dict[Arg, str], last: i
     return home in before and have.get(home) != v and any(have.get(n) == v for n in before)
 
 
-def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[int, Signature]:
+def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False, returned: Slot | None = None) -> dict[int, Signature]:
     """For each value a call jumps through (a virtual call, a function pointer), what the call site shows of its signature:
     arguments up to the last location the caller sets with a value of its own (one it merely passes on below that counts
     too, but not what an earlier call left: the arguments stop before that), and a result where the caller reads one. For the signature of the function that makes the call; the call itself
@@ -227,7 +241,10 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
 
     With `tails`, a tail jump through a value that passes arguments the function set of its own (a callback it hands its
     last work to, `return g->warnf(g->ud, msg, 1)`) does have a reading: those arguments, and no result of its own, the
-    function's being the callee's (what writes the jump gives it the result the function is written with)."""
+    function's being the callee's (what writes the jump gives it the result the function is written with).
+
+    With `returned`, the result the function is written with: a call whose value in that location goes on to the return
+    returns it too (`return p->f()`), though nothing in the function computes with it."""
     d = {v: o for v, (_b, o) in fn.defining().items()}
     own = caller_set(fn, conv, d)
     used = really_used(fn, own)
@@ -239,6 +256,11 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
             uses[a] = uses.get(a, 0) + 1
     #: used by an operation or a branch, not only met by others at a merge
     direct = {a for b in fn.blocks for o in (*b.ops, *((b.term,) if b.term.kind == "branch" else ())) if o.kind != "call" for a in o.args}
+
+    #: what such a use reaches through merges: the results of calls that meet before the value is computed with
+    computed = _through_merges(d, direct)
+    #: what a return hands back
+    handed_back = _through_merges(d, (a for b in fn.blocks if b.term.kind == "return" for a in b.term.args))
 
     def width(v: Arg) -> int:
         return computed_width(fn, d, v)
@@ -305,11 +327,13 @@ def indirect_signatures(fn: Fn, conv: Convention, tails: bool = False) -> dict[i
                 continue
             result = None
             back = dict(zip(o.attr("defs") or (), o.defs)) if o.kind == "call" else {}  # type: ignore[call-overload]
-            whole = back.get(conv.result_int) in direct and back.get(conv.result_float) not in direct
+            whole = back.get(conv.result_int) in computed and back.get(conv.result_float) not in computed
             if conv.result_float in back and back[conv.result_float] in used and not whole:
                 result = _float_slot(fn.width(back[conv.result_float]))
             elif conv.result_int in back and back[conv.result_int] in used:
                 result = _int_slot(fn.width(back[conv.result_int]))
+            elif returned is not None and back.get(conv.result(returned.kind)) in handed_back:
+                result = returned
             out[o.args[0]] = Signature(tuple(slots), result, (("indirect", "SITE"),))
             # it may take more than it shows: what the function was given and leaves in place may be handed on
             n = len(slots)
@@ -337,26 +361,55 @@ def is_variadic(s: Signature | None) -> bool:
     return s is not None and VARIADIC in s.evidence
 
 
+def _written(fn: Fn, call: Op, d: dict) -> dict[int, Arg]:
+    """The places of the frame written on every way to `call` since the call before, each with a value written there (of
+    one width on every way). A place the function reads itself is a variable of its own: it counts only when written in
+    the call's block."""
+    def place(x: Op) -> int | None:
+        at = d.get(x.args[0]) if isinstance(x.args[0], int) else None
+        return int(at.attr("off")) if isinstance(at, Op) and at.kind == "frame" else None  # type: ignore[call-overload]
+
+    def width(v: Arg) -> int:
+        return v.width if isinstance(v, Const) else fn.width(v)
+
+    def after(ops, now: dict[int, Arg]) -> dict[int, Arg]:
+        for x in ops:
+            if x.kind == "call":
+                now = {}
+            elif x.kind == "store" and (k := place(x)) is not None:
+                now[k] = x.args[1]
+        return now
+
+    preds, order = fn.preds(), graph.reverse_postorder(fn.succ, 0)
+    ends: dict[int, dict[int, Arg]] = {}          # a block not yet reached takes nothing away
+
+    def start(b: int) -> dict[int, Arg]:
+        known = [ends[p] for p in sorted(preds[b]) if p in ends]
+        if b == 0 or not known:
+            return {}
+        return {k: v for k, v in known[0].items() if all(k in x and width(x[k]) == width(v) for x in known[1:])}
+
+    changed = True
+    while changed:
+        changed = False
+        for b in order:
+            end = after(fn.blocks[b].ops, start(b))
+            if b not in ends or ends[b].keys() != end.keys():
+                ends[b], changed = end, True
+    read = {place(x) for b in fn.blocks for x in b.ops if x.kind == "load"}
+    block, i = next((b, i) for b in fn.blocks for i, x in enumerate(b.ops) if x is call)
+    here = after(block.ops[:i], {})
+    return {k: v for k, v in after(block.ops[:i], start(block.id)).items() if k in here or k not in read}
+
+
 def stacked(fn: Fn, conv: Convention, o: Op, d: dict) -> list[Slot]:
     """What a call whose signature its site alone shows passes on the stack: the run of argument words from the first past
-    the registers that its block writes between the call before it and the call. (A write no call is found to read is
+    the registers that is written on every way to the call since the call before it. (A write no call is found to read is
     refused where the frame is read, `locals.settle`: a call is never written short.)"""
     sp = o.attr("sp")
     if not isinstance(sp, int):
         return []
-    written: dict[int, Arg] = {}
-    for b in fn.blocks:
-        if not any(x is o for x in b.ops):
-            continue
-        for x in b.ops:
-            if x is o:
-                break
-            if x.kind == "call":
-                written = {}
-            elif x.kind == "store":
-                at = d.get(x.args[0]) if isinstance(x.args[0], int) else None
-                if isinstance(at, Op) and at.kind == "frame":
-                    written[int(at.attr("off"))] = x.args[1]  # type: ignore[call-overload]
+    written = _written(fn, o, d)
     out: list[Slot] = []
     while (v := written.get(outgoing(conv, sp, len(conv.slots) + len(out)))) is not None:
         w = v.width if isinstance(v, Const) else fn.width(v)

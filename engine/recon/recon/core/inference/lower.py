@@ -152,7 +152,8 @@ def expose(fn: Fn, conv: Convention, callee: CalleeOf, result: Slot | None, stac
                 if off not in places:
                     places[off] = e.fresh(64)
                 v = e.fresh(p.width)
-                ops.append(Op("load", (v,), (places[off],), (), (), at))
+                # the call's own read: with no memory state to tell it by, another call's read of the place is not equal
+                ops.append(Op("load", (v,), (places[off],), (("passed", v),), (), at))
                 out.append(v)
                 continue
             out.append(e.low(have[conv.place(k, p.kind)], p.width, ops, at))
