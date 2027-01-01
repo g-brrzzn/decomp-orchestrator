@@ -78,10 +78,14 @@ in no measurement before: functions compiled for size start at 4 bytes, not 16, 
 ### Two sets of projects
 
 The five projects of the measurements below are the ones the engine is developed on: what stops their functions decides
-the next step. Those marked `held_out` in `corpus.json` are measured with `--held-out` and are not looked at to decide a
+the next step. Those marked `"set": "held-out"` in `corpus.json` are measured with `--held-out` and are not looked at to decide a
 change, so they say what to expect of an executable the engine has not seen. A project with `sample` is measured on that
 many functions. The lab knows a function by a linker's name, so a `static` function is not measured on its own: in
 sqlite, which is one file, that leaves the functions of its interface.
+
+Projects marked `"set": "second"` (`--set second`) joined the ones the engine is developed on later: cJSON (C, small) and
+yaml-cpp (C++, mostly classes and instantiated templates of the standard library; `src/fptostring.cpp` needs a newer
+compiler and is left out). They are measured and recorded apart, and were measured once before any was looked at.
 
 `--tarballs DIR` lets `build` take a pinned tarball from a directory that already holds it (a cargo cache, say); a file
 whose digest is not the pinned one is not used.

@@ -87,6 +87,49 @@ Engine `c3b1846`, 2027-01-01: places of the stack told apart; objects end below 
 | 5-16 | 331 |
 | 17+ | 420 |
 
+## Projects added later
+
+The engine is developed on these too, since 2027-01-01. They are counted apart, so that the table above stays of the same functions; the first row is from before any of them was looked at.
+
+| date | engine | what changed | functions from | byte-matched | matches lost | with source | bytes with source | results lost | parameters too many | worker time |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 2027-01-01 | `c3b1846` | before any of these was looked at | image | 305, 61.0% | 0 | 93.2% | 77.0% | 9 of 237 | 0 of 313 | 7 min |
+
+### Latest
+
+Engine `c3b1846`, 2027-01-01: before any of these was looked at.
+
+| project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cjson | 100 | 43, 43.0% | 91.0% | 82.8% | 0 of 0 | 0 of 0 | 1 min |
+| yaml-cpp | 400 | 262, 65.5% | 93.8% | 74.6% | 9 of 237 | 0 of 313 | 6 min |
+| **all** | 500 | 305, 61.0% | 93.2% | 77.0% | 9 of 237 | 0 of 313 | 7 min |
+
+| size (bytes) | functions | byte-matched | with source |
+|---|---:|---:|---:|
+| 1-32 | 293 | 91.1% | 97.6% |
+| 33-128 | 123 | 29.3% | 91.1% |
+| 129-512 | 74 | 2.7% | 83.8% |
+| 513+ | 10 | 0.0% | 60.0% |
+
+| no source because | functions |
+|---|---:|
+| `CALLEE_SIGNATURE_UNKNOWN` | 10 |
+| `BUDGET_EXHAUSTED` | 6 |
+| `NOT_FOUND` | 6 |
+| `CATCH_BLOCKS_NOT_REPRESENTED` | 5 |
+| `INDIRECT_CALL` | 4 |
+| `FLOAT_LITERAL` | 1 |
+| `NOT_EQUIVALENT` | 1 |
+| `UNRESOLVED_JUMP` | 1 |
+
+| compiled, but this many instructions away | functions |
+|---|---:|
+| 1 | 7 |
+| 2-4 | 33 |
+| 5-16 | 48 |
+| 17+ | 71 |
+
 ## Projects held out
 
 Never looked at to decide a change: what to expect of an executable the engine has not seen. When a held-out function is studied to fix the engine, its project moves to the table above and another takes its place.

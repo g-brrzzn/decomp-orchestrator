@@ -203,6 +203,8 @@ def page(entries: list[dict]) -> str:
            "orders of magnitude only. Since `7a2f884` the whole-program analysis is done once, before the workers, and is not in it.", ""]
     for kind, title, about in (
             ("tuned", "The projects the engine is developed on", "What stops these functions decides the next step, so these numbers are the engine's best case."),
+            ("second", "Projects added later", "The engine is developed on these too, since 2027-01-01. They are counted apart, so that the table above stays of the "
+             "same functions; the first row is from before any of them was looked at."),
             ("held-out", "Projects held out", "Never looked at to decide a change: what to expect of an executable the engine has not seen. When a held-out "
              "function is studied to fix the engine, its project moves to the table above and another takes its place.")):
         some = [e for e in entries if e["set"] == kind]

@@ -50,8 +50,29 @@
       "defines": ["_CRT_SECURE_NO_WARNINGS"]
     },
     {
+      "name": "cjson",
+      "set": "second",
+      "language": "c",
+      "url": "https://codeload.github.com/DaveGamble/cJSON/tar.gz/refs/tags/v1.7.19",
+      "sha256": "7fa616e3046edfa7a28a32d5f9eacfd23f92900fe1f8ccd988c1662f30454562",
+      "sources": ["cJSON.c", "cJSON_Utils.c"],
+      "include": ["."],
+      "defines": ["_CRT_SECURE_NO_WARNINGS"]
+    },
+    {
+      "name": "yaml-cpp",
+      "set": "second",
+      "language": "c++",
+      "url": "https://codeload.github.com/jbeder/yaml-cpp/tar.gz/refs/tags/yaml-cpp-0.9.0",
+      "sha256": "25cb043240f828a8c51beb830569634bc7ac603978e0f69d6b63558dadefd49a",
+      "sources": ["src/*.cpp"],
+      "include": ["include", "src"],
+      "defines": ["_CRT_SECURE_NO_WARNINGS", "YAML_CPP_STATIC_DEFINE"],
+      "sample": 400
+    },
+    {
       "name": "zstd",
-      "held_out": true,
+      "set": "held-out",
       "language": "c",
       "url": "https://static.crates.io/crates/zstd-sys/zstd-sys-2.1.2+zstd.1.5.7.crate",
       "tarball": "zstd-sys-2.1.2*.crate",
@@ -62,7 +83,7 @@
     },
     {
       "name": "blake3",
-      "held_out": true,
+      "set": "held-out",
       "language": "c",
       "url": "https://static.crates.io/crates/blake3/blake3-1.8.5.crate",
       "tarball": "blake3-1.8.5.crate",
@@ -73,7 +94,7 @@
     },
     {
       "name": "luau",
-      "held_out": true,
+      "set": "held-out",
       "language": "c++",
       "url": "https://static.crates.io/crates/luau0-src/luau0-src-0.12.3+luau663.crate",
       "tarball": "luau0-src-0.12.3*.crate",
@@ -86,7 +107,7 @@
     },
     {
       "name": "sqlite",
-      "held_out": true,
+      "set": "held-out",
       "language": "c",
       "url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.39.1.crate",
       "tarball": "libsqlite3-sys-0.39.1.crate",

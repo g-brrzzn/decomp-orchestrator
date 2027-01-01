@@ -19,7 +19,7 @@ Commands (from engine/recon, with the venv's python):
   python lab/lab.py run    --data D --upstream U [--project P ...] [--jobs 3] [--max-bytes N] [--sample N] [--shard 16]
   python lab/lab.py report --data D [--project P ...]
   python lab/lab.py quick  --data D --upstream U [--jobs 3] [--sample 40]      # a few functions against the last whole run
-  python lab/lab.py record --data D --engine COMMIT --label TEXT [--held-out]  # the last whole runs into the history
+  python lab/lab.py record --data D --engine COMMIT --label TEXT [--set second|held-out]  # the last whole runs into the history
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ LAB = Path(__file__).resolve().parent
 ENGINE = LAB.parent
 CORPUS = LAB / "corpus.json"
 RECIPE = "reconstruction/recipes/msvc-19.16.27054-o2.json"
+SETS = ("tuned", "second", "held-out")
 LEVELS = ("BYTE_MATCHED", "COMPILED", "SEMANTICALLY_VALID", "NONE")
 BUCKETS = (16, 32, 64, 128, 256, 512, 1024, 4096, 1 << 30)
 
@@ -56,15 +57,16 @@ def say(*a) -> None:
     print(*a, file=sys.stderr, flush=True)
 
 
-def projects(names: list[str] | None, held_out: bool = False) -> list[dict]:
-    """Those named, else every project of the set: the ones the engine is developed on, or the ones held out."""
+def projects(names: list[str] | None, group: str = "tuned") -> list[dict]:
+    """Those named, else every project of the set: `tuned`, the ones the engine is developed on, `second`, those it is developed on
+    since they were added (apart, so that the first ones' measurements stay comparable), or `held-out`."""
     ps = json.loads(CORPUS.read_text(encoding="utf-8"))["projects"]
     if names:
         unknown = set(names) - {p["name"] for p in ps}
         if unknown:
             raise SystemExit(f"unknown project: {', '.join(sorted(unknown))}")
         return [p for p in ps if p["name"] in names]
-    return [p for p in ps if bool(p.get("held_out")) == held_out]
+    return [p for p in ps if p.get("set", "tuned") == group]
 
 
 def toolchain(upstream: Path):
@@ -513,18 +515,18 @@ def last_rows(p: dict, data: Path, mapped: bool, until: str | None) -> tuple[str
     return done[-1].name, rows
 
 
-def record(names: list[str] | None, data: Path, engine: str, label: str, held_out: bool, runs: str | None, mapped: bool = False) -> None:
+def record(names: list[str] | None, data: Path, engine: str, label: str, group: str, runs: str | None, mapped: bool = False) -> None:
     """Add the last runs of the set's projects (or those that began at or before `runs`) to the history: the stripped ones, or
     `mapped`, those given the map's list of functions."""
     import history
 
     per, when = {}, ""
-    for p in projects(names, held_out):
+    for p in projects(names, group):
         stamp, rows = last_rows(p, data, mapped, runs)
         per[p["name"]] = history.measure(rows)
         when = max(when, stamp)
     history.record({"measured": f"{when[:4]}-{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}", "engine": engine, "label": label,
-                    "set": "held-out" if held_out else "tuned", "functions_from": "map" if mapped else "image", "projects": per})
+                    "set": group, "functions_from": "map" if mapped else "image", "projects": per})
 
 
 def report(names: list[str] | None, data: Path, stripped: bool = False) -> dict:
@@ -648,7 +650,8 @@ def main() -> int:
     ap.add_argument("--fresh", action="store_true", help="with run: use nothing an earlier run learnt")
     ap.add_argument("--slowest", type=float, default=20.0, help="with quick: leave out functions that took longer than this many seconds")
     ap.add_argument("--stripped", action="store_true", help="find the functions from the image alone, as `recon decompile` does, not from the map")
-    ap.add_argument("--held-out", action="store_true", help="the projects held out, instead of those the engine is developed on")
+    ap.add_argument("--set", choices=SETS, default="tuned", help="which projects, when none is named")
+    ap.add_argument("--held-out", action="store_const", const="held-out", dest="set", help="the same as --set held-out")
     ap.add_argument("--tarballs", type=Path, help="a directory that may hold the pinned tarballs already (used only when their digest is the pinned one)")
     ap.add_argument("--engine", help="with record: the commit measured")
     ap.add_argument("--label", help="with record: what changed, in a few words")
@@ -663,9 +666,9 @@ def main() -> int:
     if a.command == "record":
         if not a.engine or not a.label:
             ap.error("record needs --engine and --label")
-        record(a.project, a.data, a.engine, a.label, a.held_out, a.runs, a.mapped)
+        record(a.project, a.data, a.engine, a.label, a.set, a.runs, a.mapped)
         return 0
-    names = a.project or [p["name"] for p in projects(None, a.held_out)]
+    names = a.project or [p["name"] for p in projects(None, a.set)]
     if a.command in ("build", "run", "quick", "all") and not a.upstream:
         ap.error("--upstream is needed")
     a.data.mkdir(parents=True, exist_ok=True)
