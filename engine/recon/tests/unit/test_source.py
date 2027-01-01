@@ -611,3 +611,40 @@ def test_an_integer_read_of_read_only_memory_stays_a_read_and_a_float_one_is_its
     # the fixture's image has no bytes there, so the check cannot agree; the tree is what this is about
     f = cd.Generator(program(_reads_rip(C.MOVSS_XMM_XMMM32, R.XMM0), constants=one), BASE + RVA).make(cd.Choice(), set()).body
     assert f.stmts == (A.Return(A.Num(0x3F80_0000, ty.Float(32))),)
+
+
+def test_a_mask_of_the_sign_read_from_read_only_memory_turns_or_clears_the_sign():
+    """The compiler keeps the mask in read-only memory and may load it once into a register: fabs, not an integer `and`."""
+    mask = BASE + 0x5000
+    a = Asm()
+    a(I.create_reg_mem(C.MOVSS_XMM_XMMM32, R.XMM0, mem(R.RCX)))
+    a(I.create_reg_mem(C.MOVSS_XMM_XMMM32, R.XMM2, T.ix.MemoryOperand(R.RIP, R.NONE, 1, mask, 8)))
+    a(rr(C.SUBSS_XMM_XMMM32, R.XMM0, R.XMM1))(rr(C.ANDPS_XMM_XMMM128, R.XMM0, R.XMM2))
+    a(rr(C.XOR_R32_RM32, R.EAX, R.EAX))(rr(C.COMISS_XMM_XMMM32, R.XMM1, R.XMM0))(I.create_reg(C.SETA_RM8, R.AL))(T.ret())
+    bits = (0x7FFF_FFFF).to_bytes(4, "little")
+    p = program(a, constants=lambda at, w: 0x7FFF_FFFF if at == mask and w == 32 else None)
+    p.image = lambda at, n: bits[at - mask:at - mask + n] if mask <= at < mask + 4 else None
+    x = canonical(p)
+    assert "fabs(" in x.unit.text and "&" not in x.unit.text
+
+
+def test_the_low_part_of_a_wider_value_is_compared_as_the_floating_value_it_holds():
+    """A value of 64 bits whose low half is a float: comparing the halves as integers would not be the same comparison."""
+    a = Asm()
+    a(I.create_reg_mem(C.MOVSD_XMM_XMMM64, R.XMM0, mem(R.RCX)))
+    a(I.create_mem_reg(C.MOVSD_XMMM64_XMM, mem(R.RDX), R.XMM0))
+    a(rr(C.COMISS_XMM_XMMM32, R.XMM0, R.XMM2))
+    a.branch(C.JA_REL32_64, "kept")
+    a(rr(C.MOVAPS_XMM_XMMM128, R.XMM0, R.XMM2))
+    a.label("kept")
+    a(I.create_mem_reg(C.MOVSS_XMMM32_XMM, mem(R.RCX, 16), R.XMM0))(T.ret())
+    assert "float_from_unsigned_int(" in canonical(program(a)).unit.text
+
+
+def test_a_number_that_is_one_side_of_a_choice_with_a_pointer_is_cast_to_it():
+    """C++ converts neither side of `?:` from an integer to a pointer by itself."""
+    a = Asm()
+    a(T.load(R.RAX, mem(R.RCX, 8)))(I.create_reg_i32(C.SUB_RM64_IMM8, R.RAX, 0x40))
+    a(rr(C.TEST_RM64_R64, R.RDX, R.RDX))(rr(C.CMOVE_R64_RM64, R.RAX, R.RDX))
+    a(I.create_reg_mem(C.MOV_R32_RM32, R.EAX, mem(R.RAX)))(T.ret())
+    assert "reinterpret_cast<int*>(value - 64)" in canonical(program(a)).unit.text

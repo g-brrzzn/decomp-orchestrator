@@ -378,6 +378,9 @@ class Builder:
         if k in COMPARE:
             if w != 1:
                 raise NotReconstructed("COMPARISON_WIDTH")
+            if k in ("flt", "fle", "feq"):       # either may be held as an integer: the same bits, read as the value
+                n = self.fn.width(o.args[0])
+                return A.Binary(COMPARE[k], self.float_of(o.args[0], n), self.float_of(o.args[1], n), ty.BOOL)
             x, y = self.pair(*o.args)
             if k[0] in "us" and k not in ("eq", "ne"):
                 n = self.fn.width(o.args[0])
@@ -440,11 +443,15 @@ class Builder:
             if w == 1:
                 return A.Binary("!=", A.Binary("&", x, A.Num(1, x.type), self.promoted(x.type)), A.Num(0, self.promoted(x.type)), ty.BOOL)
             t = self.type_of(o.defs[0])
+            if isinstance(t, ty.Float) and t.width == w:    # the low part of a wider register that holds a floating value
+                return A.Bits(A.Cast(x, ty.Int(w, False)), t)
             return A.Cast(x, t if isinstance(t, ty.Int) else ty.Int(w, False))
         if k == "ite":
             c = self.expr(o.args[0])
             t = self.type_of(o.defs[0])
             x, y = self.expr(o.args[1], t), self.expr(o.args[2], t)
+            if x.type != y.type and any(isinstance(e.type, (ty.Ptr, ty.Float)) for e in (x, y)):
+                x, y = self.converted(x, t), self.converted(y, t)    # C++ converts neither arm to the other by itself
             return A.Choose(c, x, y, x.type if not isinstance(x, A.Num) else y.type if not isinstance(y, A.Num) else t)
         raise NotReconstructed("OPERATION_" + k.upper())
 

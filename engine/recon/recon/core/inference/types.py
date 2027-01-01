@@ -8,8 +8,8 @@ what the accesses show, and a property without evidence stays open (`open_signs`
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Iterator
+from dataclasses import dataclass, field, replace
+from typing import Callable, Iterator
 
 from recon.core.inference.shapes import (BOOL, FLOAT, INT, VOID, Bool, CType, Evidence, Float, Int, Layout, Member, Named, NotReconstructed, Ptr,  # noqa: F401
                                          Signature, Slot, Void, signed)
@@ -65,6 +65,25 @@ def sign_of(o: Op, w: int) -> str:
     if w not in (32, 64) or len(o.args) != 2 or not isinstance(o.args[0], int) or not isinstance(o.args[1], Const):
         return ""
     return {("xor", 1 << w - 1): "-", ("and", (1 << w - 1) - 1): "fabs"}.get((o.kind, o.args[1].value), "")
+
+
+def sign_masks(fn: Fn, constant: Callable[[int, int], "int | None"]) -> Fn:
+    """A mask of the sign read from read-only memory, as the number: the compiler keeps the one it turns or clears the sign
+    of a floating value with there, and `sign_of` knows it only as a number."""
+    d = {v: o for v, (_b, o) in fn.defining().items()}
+
+    def one(o: Op) -> Op:
+        if o.kind not in ("and", "xor") or len(o.args) != 2 or fn.width(o.defs[0]) not in (32, 64):
+            return o
+        w = fn.width(o.defs[0])
+        for other, mask in (o.args, o.args[::-1]):
+            load = d.get(mask) if isinstance(mask, int) else None
+            if isinstance(load, Op) and load.kind == "load" and isinstance(load.args[0], Const):
+                v = constant(load.args[0].value, w)
+                if v == (1 << w - 1 if o.kind == "xor" else (1 << w - 1) - 1):
+                    return replace(o, args=(other, Const(v, w)))
+        return o
+    return replace(fn, blocks=tuple(replace(b, ops=tuple(map(one, b.ops))) for b in fn.blocks))
 
 
 class Types:

@@ -254,6 +254,7 @@ class Generator:
                 return other[a.value]
             return self.reading(a)
         f, slots = lw.lower(src, self.p.conv, self.p.abi, callee, result)
+        f = ty.sign_masks(f, self.p.constant)
         if c.unrotate:
             f = unrotate(f)
         callees: dict = {}                   # by address, and a call through a value by its site
