@@ -38,6 +38,7 @@ from recon.core.synthesis.thread import thread_locals
 from recon.core.structuring.build import Builder
 from recon.core.structuring.catching import inside, tried
 from recon.core.structuring.cleaning import States, cleaned, objects
+from recon.core.structuring.expanding import together
 from recon.core.structuring.regions import Style, comparisons, structure
 from recon.core.structuring.rotate import unrotate
 from recon.core.synthesis.verdicts import Verdicts
@@ -412,10 +413,16 @@ class Generator:
                           inside=getattr(self.p, "holds", lambda at: self.p.image(at, 1) is not None), float_pairs=c.float_pairs, quiet=quiet,
                           noexcept=self.fn.noexcept, inline={at: d.unit for at, d in inline.items()},
                           function=getattr(self.p, "starts", lambda at: False))
+        body, emitter.expanded = together(body, self._runtime)
         unit = emitter.unit(tried(cleaning.without_held(body)) if c.plain else cleaned(tried(body), self.states, quiet), rva)
         if c == Choice():
             self.copies = emitter.pairs
         return unit
+
+    def _runtime(self, at: int) -> str | None:
+        """The name of the runtime's function at `at`, which an import's thunk or a library's code may be."""
+        d = self.p.declaration(at)
+        return d[0].rsplit("!", 1)[-1] if d is not None else None
 
     def _with_destructors(self, body: A.Body, sig: Signature, called: dict[int, Signature], t: ty.Types, f: Fn) -> A.Body:
         """The body with calls of the destructors the machine code has in line, as far as running both shows no difference."""

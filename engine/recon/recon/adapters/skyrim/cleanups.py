@@ -37,7 +37,7 @@ def _data(image: PinnedImage, rva: int) -> tuple[eh.FuncInfo, int] | None:
         info = next((uw.read_unwind(image.read, u) for b, _e, u in image.runtime_functions() if b == rva), None)
         if info is None or info.handler is None:
             return None
-        return eh.read_funcinfo(image.read, info), eh.establisher(info)
+        return eh.read_funcinfo(image.read, info, rva), eh.establisher(info)
     except (ValueError, eh.EhError):
         return None
 
@@ -49,7 +49,11 @@ def cleanups(image: PinnedImage, rva: int) -> tuple[tuple[int, Cleanup | None], 
         return ()
     f, depth = data
     out = []
-    for to, action in f.states:
+    for s, (to, action) in enumerate(f.states):
+        e = f.entries[s] if f.entries else None
+        if e is not None and e.handed is not None:
+            out.append((to, OTHER if e.through else Cleanup(e.handed - depth, image.image_base + action)))
+            continue
         try:
             out.append((to, _action(image, action, -depth) if action else None))
         except ValueError:

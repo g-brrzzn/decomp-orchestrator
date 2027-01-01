@@ -32,7 +32,7 @@ class Num:
 
 @dataclass(frozen=True, slots=True)
 class Unary:
-    op: str                      # - ~ ! and "fabs", of a floating value
+    op: str                      # - ~ ! and "fabs" and "sqrt", of a floating value
     arg: "Expr"
     type: CType
 

@@ -84,9 +84,11 @@ def quiet_callees(image: PinnedImage, rva: int) -> frozenset[int]:
         return frozenset()
     try:
         info = uw.read_unwind(image.read, at[rva][1])
-        f = eh.read_funcinfo(image.read, info)
+        f = eh.read_funcinfo(image.read, info, rva)
     except (ValueError, eh.EhError):
         return frozenset()
+    if f.unwind_help is None:
+        return frozenset()                       # the compact form keeps a handler's states with the handler
     out = set()
     for t in f.tries:
         end = at.get(t.handler, (t.handler, 0))[0]

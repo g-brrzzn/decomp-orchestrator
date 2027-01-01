@@ -440,6 +440,8 @@ class Builder:
         if k in FLOAT:
             x, y = self.float_of(o.args[0], w), self.float_of(o.args[1], w)
             return A.Binary(FLOAT[k], x, y, ty.Float(w))
+        if k == "fsqrt":
+            return A.Unary("sqrt", self.float_of(o.args[0], w), ty.Float(w))
         if k == "fcvt":
             x = self.float_of(o.args[0], self.fn.width(o.args[0]))
             return A.Cast(x, ty.Float(w), w > self.fn.width(o.args[0]))

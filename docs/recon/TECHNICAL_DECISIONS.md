@@ -817,3 +817,23 @@ objects of its own than of the runtime, else the one with most objects. It is ri
 in the summary. A compiler a recipe pins by digest may now also be one Visual Studio installed on the machine: the digest makes it
 the same one. An image optimised as a whole (`/GL`) is reported, as its functions need not keep to the calling convention.
 Optimising for size or for speed is not told apart yet.
+
+## D-080 · 2027-01-01 · What a newer compiler writes another way: square roots, exception data, jumps into a switch
+Three forms of MSVC 19.44 that 19.16 does not write, each found from what stopped the studied projects' functions.
+
+- **Square roots.** `sqrtf(x)` becomes the processor's own root, and a call of `sqrtf` only for a value below zero. The two are
+  put back together in the tree (`structuring/expanding.py`) when the condition is exactly `x < 0` or its opposite, both sides
+  take the same value, and the function called is the runtime's by its declaration. A root with no such call is written as the
+  call too: the value is the same, the bytes may not be. Not written yet in member functions.
+- **Exception data.** `__CxxFrameHandler4` keeps the older form's facts in numbers of one to five bytes (`x64_msvc/eh4.py`).
+  They are read into the same `FuncInfo`, so everything built on it holds. There is no magic number: data that does not read
+  through with every state and address in order is refused (`HANDLER_NOT_UNDERSTOOD`). In the studied projects that is none.
+  The comparator does not know this handler (`unsupported-eh-handler`): these functions gain source, and cannot be counted as
+  byte-matched whatever the source is.
+- **Jumps into a switch past its guard.** From a test that the index is one value the compiler goes straight to the switch's
+  jump. Such a way joins another whose guard is a bound, for an index within it. Alone it stays refused: a test of one value
+  says nothing of how long the table is. A guard on a byte or 16 bits is read too, and one tested before other conditions.
+  Two functions of lua read so (`luaH_getstr` and the general lookup) had kept 43 others from having their callees' signatures.
+
+Infinity and the plain NaN are written as the expressions the compiler folds to them (`1e300 * 1e300`, `__builtin_nan("0")`).
+A NaN with anything else in its low bits is still refused.

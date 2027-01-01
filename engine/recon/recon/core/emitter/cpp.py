@@ -16,6 +16,7 @@ from recon.core.inference import types as ty
 from recon.core.inference.sites import is_variadic
 from recon.core.inference.signature import NotReconstructed
 from recon.core.structuring import ast as A
+from recon.core.structuring.expanding import ROOT
 
 INTS = {(8, True): "signed char", (8, False): "unsigned char", (16, True): "short", (16, False): "unsigned short",
         (32, True): "int", (32, False): "unsigned int", (64, True): "long long", (64, False): "unsigned long long"}
@@ -74,8 +75,13 @@ def type_name(t: ty.CType) -> str:
 
 def float_text(bits: int, w: int) -> str:
     v = struct.unpack("<f", struct.pack("<I", bits))[0] if w == 32 else struct.unpack("<d", struct.pack("<Q", bits))[0]
-    if math.isnan(v) or math.isinf(v):
-        raise NotReconstructed("FLOAT_LITERAL")
+    if math.isinf(v):
+        return ("-" if v < 0 else "") + ("(1e300 * 1e300)" if w == 64 else "static_cast<float>(1e300 * 1e300)")
+    if math.isnan(v):
+        sign, rest = bits >> w - 1, bits & (1 << w - 1) - 1
+        if rest != (0x7FC00000 if w == 32 else 0x7FF8 << 48):
+            raise NotReconstructed("FLOAT_LITERAL")          # one with something to say in its low bits
+        return ("-" if sign else "") + ("__builtin_nanf(\"0\")" if w == 32 else "__builtin_nan(\"0\")")
     if w == 64:
         return repr(v)
     for digits in range(1, 10):
@@ -123,6 +129,7 @@ class Emitter:
         self.float_pairs = float_pairs
         self.quiet = quiet
         self.noexcept = noexcept
+        self.expanded: dict[int, str] = {}                              # the runtime's functions called by their own names
         self.function = function
         self.called: set[int] = set()                                   # the functions the body calls: declared with what they take
         self.pointed: dict[int, str] = {}                               # those whose address only is taken -> their names
@@ -141,6 +148,7 @@ class Emitter:
         self.noreturn: set[int] = set()
         self.breaks = False
         self.fabs = False
+        self.roots: set[str] = set()                                    # the runtime's square roots used
         self.views: set[tuple[str, str]] = set()                        # (from, to) of the values read as another type's bits
         self.indexed: set[A.Object] = set()
         self.objects: dict[A.Object, tuple[str, int]] = {}             # an object of its own -> its name and how many elements
@@ -293,6 +301,10 @@ class Emitter:
             self.fabs = True             # the compiler's own, of a double
             s = f"fabs({self.e(x.arg)})"
             return (s if x.type.width == 64 else f"static_cast<float>({s})"), POSTFIX
+        if isinstance(x, A.Unary) and x.op == "sqrt":
+            name = ROOT[x.type.width]
+            self.roots.add(name)
+            return f"{name}({self.e(x.arg, ASSIGN)})", POSTFIX
         if isinstance(x, A.Unary):
             return x.op + self.e(x.arg, UNARY + (isinstance(x.arg, A.Unary) and x.arg.op == x.op)), UNARY
         if isinstance(x, A.Binary):
@@ -638,6 +650,7 @@ class Emitter:
         decls += self.length_declarations()
         if self.float_pairs and self.pairs:
             decls.append("struct FloatPair { float x, y; };")
+        decls += [f'extern "C" {t} {n}({t});' for n, t in (("sqrtf", "float"), ("sqrt", "double")) if n in self.roots - self.taken]
         if self.fabs:
             decls.append('extern "C" double fabs(double);')
         if self.breaks:
@@ -675,7 +688,7 @@ class Emitter:
             text.append("")
         text += [head, "{", *lines, "}"]
         callees = dict([*((n, a) for a, n in sorted(self.callees.items()) if a != self.own), *((n, a) for a, n in sorted(self.pointed.items())), *self.members])
-        return Unit("\n".join(text) + "\n", self.name, tuple({**more, **callees}.items()),
+        return Unit("\n".join(text) + "\n", self.name, tuple({**more, **callees, **{n: a for a, n in self.expanded.items()}}.items()),
                     tuple((n, a) for a, (n, _t) in sorted(self.globals.items())), len(lines), own)
 
 

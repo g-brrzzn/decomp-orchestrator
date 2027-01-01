@@ -282,9 +282,13 @@ def test_every_float_gives_itself_back():
     for _ in range(20000):
         b = r.getrandbits(32)
         v = struct.unpack("<f", struct.pack("<I", b))[0]
-        if v != v or abs(v) == float("inf"):
+        if abs(v) == float("inf"):
+            assert "1e300 * 1e300" in cpp.float_text(b, 32)
+        elif v != v and b & 0x7FFFFFFF != 0x7FC00000:
             with pytest.raises(NotReconstructed):
                 cpp.float_text(b, 32)
+        elif v != v:
+            assert "__builtin_nanf" in cpp.float_text(b, 32)
         else:
             assert struct.unpack("<I", struct.pack("<f", float(cpp.float_text(b, 32).rstrip("f"))))[0] == b
 

@@ -136,6 +136,8 @@ class Machine:
             if x.op == "!":
                 return int(not self.truth(x.arg))
             if isinstance(x.type, ty.Float):
+                if x.op == "sqrt":
+                    return apply("fsqrt", [self.value(x.arg)], [x.type.width], x.type.width)  # type: ignore[return-value]
                 top = 1 << x.type.width - 1
                 return self.value(x.arg) ^ top if x.op == "-" else self.value(x.arg) & top - 1
             v, w, s = self.promote(self.value(x.arg), x.arg.type)

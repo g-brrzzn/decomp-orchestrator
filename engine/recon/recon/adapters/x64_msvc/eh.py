@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What a C++ frame handler's data (FuncInfo, version 3) says about one function: the unwind states, and the state at each address.
+"""What a C++ frame handler's data (FuncInfo, version 3, or its compact form, `eh4`) says about one function: the unwind states, and the state at each address.
 
 The state of a call is the one its return address is in, which is how the runtime looks it up. A catch block comes back
 into the function, and those edges are not built: a function that has one is represented as what it does when no
@@ -13,6 +13,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Callable
 
+from recon.adapters.x64_msvc.eh4 import Entry, NotCompact, compact
 from recon.adapters.x64_msvc.unwind import FUNCINFO_MAGIC, Reader, UnwindInfo
 from recon.core.ir.build import Catch, Unwinding
 from recon.core.ir.model import Fn
@@ -40,9 +41,11 @@ class FuncInfo:
     states: tuple[tuple[int, int], ...]       # (the state after its action, RVA of the action or 0)
     ip: tuple[tuple[int, int], ...]           # (RVA from which, state)
     tries: tuple["Try", ...]
-    unwind_help: int                          # offset from the establisher frame
+    unwind_help: int | None                   # offset from the establisher frame; None: the runtime keeps nothing there
     specification: int
     flags: int
+    #: the compact form's own entries, by state: some actions are destructors themselves, with the object they are handed
+    entries: tuple[Entry, ...] = ()
 
     def state_at(self, rva: int) -> int:
         k = bisect_right([a for a, _s in self.ip], rva)
@@ -55,7 +58,8 @@ class EhError(ValueError):
         self.reason = reason
 
 
-def read_funcinfo(read: Reader, info: UnwindInfo) -> FuncInfo:
+def read_funcinfo(read: Reader, info: UnwindInfo, rva: int) -> FuncInfo:
+    """The data of the function at `rva`."""
     if info.handler_data is None:
         raise EhError(NOT_UNDERSTOOD)
     try:
@@ -64,7 +68,7 @@ def read_funcinfo(read: Reader, info: UnwindInfo) -> FuncInfo:
     except (ValueError, struct.error):
         raise EhError(NOT_UNDERSTOOD) from None
     if magic != FUNCINFO_MAGIC:
-        raise EhError(NOT_UNDERSTOOD)
+        return _compact(read, at, rva)
     try:
         _m, n, umap, ntries, tmap, nip, imap, help_, spec, flags = struct.unpack("<IiIIIIIiII", read(at, 40))
         if not 0 <= n <= MAX_STATES or nip > 4 * MAX_STATES or ntries > MAX_STATES:
@@ -76,9 +80,27 @@ def read_funcinfo(read: Reader, info: UnwindInfo) -> FuncInfo:
         ip = tuple(struct.unpack_from("<Ii", raw, 8 * k) for k in range(nip))
     except (ValueError, struct.error) as e:
         raise e if isinstance(e, EhError) else EhError(MALFORMED) from None
-    if any(not -1 <= to < s for s, (to, _a) in enumerate(states)) or any(not -1 <= s < n for _a, s in ip) or any(a >= b for (a, _s), (b, _t) in zip(ip, ip[1:])):
+    if not _coherent(states, ip):
         raise EhError(MALFORMED)
     return FuncInfo(states, ip, tries, help_, spec, flags)
+
+
+def _coherent(states: tuple[tuple[int, int], ...], ip: tuple[tuple[int, int], ...]) -> bool:
+    return (all(-1 <= to < s for s, (to, _a) in enumerate(states)) and all(-1 <= s < len(states) for _a, s in ip)
+            and all(a < b for (a, _s), (b, _t) in zip(ip, ip[1:])))
+
+
+def _compact(read: Reader, at: int, rva: int) -> FuncInfo:
+    """The same from the compact form; what it does not read as is not understood."""
+    try:
+        c = compact(read, at, rva, MAX_STATES)
+    except NotCompact:
+        raise EhError(NOT_UNDERSTOOD) from None
+    states = tuple((e.to, e.action) for e in c.states)
+    if not _coherent(states, c.ip) or any(not 0 <= b.low <= b.high < b.catch_high < len(states) for b in c.blocks):
+        raise EhError(NOT_UNDERSTOOD)
+    tries = tuple(Try(b.low, b.high, b.handler, b.everything) for b in c.blocks)
+    return FuncInfo(states, c.ip, tries, None, 0, EHS * c.synchronous | NOEXCEPT * c.noexcept, c.states)
 
 
 def _try_block(read: Reader, at: int, states: int) -> Try:
@@ -109,7 +131,7 @@ def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int
     if len(with_handler) != 1 or with_handler[0][0] != rva:
         raise EhError(NOT_UNDERSTOOD)
     info = with_handler[0][1]
-    f = read_funcinfo(read, info)
+    f = read_funcinfo(read, info, rva)
     if not f.flags & EHS:
         raise EhError("asynchronous-exceptions-not-represented")
     if f.specification or f.flags & ~(EHS | NOEXCEPT):
@@ -134,7 +156,7 @@ def unwinding(read: Reader, entries: list[tuple[int, int, UnwindInfo]], rva: int
         code = rethrower(t.handler)
         if code is not None:
             catch = Catch(code, FRAME_AT, -depth, frozenset(c for c, r in calls if t.low <= f.state_at(r) <= t.high))
-    return Unwinding(tuple(states), at, f.unwind_help - depth, bool(f.flags & NOEXCEPT), bool(f.tries), catch)
+    return Unwinding(tuple(states), at, None if f.unwind_help is None else f.unwind_help - depth, bool(f.flags & NOEXCEPT), bool(f.tries), catch)
 
 
 #: the runtime's handler for structured exceptions, which walks a scope table (D-072)

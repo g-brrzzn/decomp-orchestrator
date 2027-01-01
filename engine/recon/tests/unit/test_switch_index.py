@@ -116,3 +116,36 @@ def test_an_index_nothing_bounds_stays_unresolved():
     a.label("x")(A.mov_ri(R.RAX, 1))(A.ret()).label("y")(A.mov_ri(R.RAX, 2))(A.ret())
     table(a, names)
     assert not analysed(a).switches
+
+
+@pytest.mark.parametrize("value,resolved", [(2, True), (5, False)])      # within the guard's bound, and beyond it
+def test_a_way_from_a_test_of_one_value_joins_the_guarded_one(value, resolved):
+    """`if (x != k) ...; else if (x == 2) goto the jump`: a byte is compared, and the jump is entered past the guard too."""
+    a = Asm()
+    a(I.create_reg_mem(C.LEA_R64_M, R.R8, rip(BASE)))
+    a(I.create_reg_mem(C.MOVZX_R32_RM8, R.EAX, A.mem(R.RCX))).label("again")
+    a(I.create_reg_reg(C.CMP_RM8_R8, R.DL, R.AL)).branch(C.JE_REL32_64, "guard")
+    a(I.create_reg_i32(C.CMP_AL_IMM8, R.AL, value)).branch(C.JNE_REL32_64, "default")
+    a(I.create_reg_i32(C.TEST_RM8_IMM8, R.DL, 64)).branch(C.JNE_REL32_64, "dispatch").branch(C.JMP_REL32_64, "default")
+    a.label("guard")(I.create_reg_i32(C.CMP_AL_IMM8, R.AL, 3)).branch(C.JA_REL32_64, "default")
+    names = ["x", "y", "x", "default"]
+    a.label("dispatch")
+    a.lazy(lambda m: I.create_reg_mem(C.MOV_R32_RM32, R.ECX, A.mem(R.R8, m["table"], R.RAX, 4)))
+    a(A.add_rr(R.RCX, R.R8))(I.create_reg(C.JMP_RM64, R.RCX))
+    a.label("x")(A.mov_ri(R.RAX, 1))(A.ret()).label("y")(A.mov_ri(R.RAX, 2))(A.ret()).label("default")(A.mov_ri(R.RAX, 3))(A.ret())
+    table(a, names)
+    assert [(d.bound, len(d.targets)) for d in analysed(a).switches.values()] == ([(3, 4)] if resolved else [])
+    if not resolved:
+        return
+    assert [i for i, _b in index_of(a)] == [0, 1, 2, 3]
+
+
+def test_an_index_bounded_by_an_earlier_test_is_found():
+    a = Asm()
+    a(A.cmp32(R.ECX, 2)).branch(C.JA_REL32_64, "default")(I.create_reg_reg(C.TEST_RM64_R64, R.R9, R.R9)).branch(C.JE_REL32_64, "default")
+    a(I.create_reg_reg(C.MOV_RM32_R32, R.EAX, R.ECX))(I.create_reg_mem(C.LEA_R64_M, R.RDX, rip(BASE)))
+    names = ["x", "y", "x"]
+    jump(a, names)
+    a.label("x")(A.mov_ri(R.RAX, 1))(A.ret()).label("y")(A.mov_ri(R.RAX, 2))(A.ret()).label("default")(A.mov_ri(R.RAX, 3))(A.ret())
+    table(a, names)
+    assert [i for i, _b in index_of(a)] == [0, 1, 2]

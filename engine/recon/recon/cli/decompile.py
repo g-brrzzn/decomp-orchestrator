@@ -48,6 +48,7 @@ def recipe_for(version: str | None, worktree: Path, checkout: Path) -> tuple[Pat
             return f, f"made by MSVC {version}"
     return default, f"made by MSVC {version}, for which there is no recipe"
 
+
 def _command(pack: Path, worktree: Path, recipe: Path, checkout: Path | None, out: Path, knowledge: Path) -> list[str]:
     cmd = [sys.executable, "-B", "-m", "recon", "reconstruct", "--pack", str(pack), "--worktree", str(worktree), "--recipe", str(recipe),
            "--work", str(out / "work"), "--out", str(out / "out"), "--knowledge", str(knowledge)]

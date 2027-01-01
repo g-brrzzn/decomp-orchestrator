@@ -90,9 +90,28 @@ All eleven projects built with it, measured before anything of theirs was looked
 | with source | 88.7% | 87.4% |
 | bytes with source | 58.6% | 49.7% |
 
-What stops the studied projects' functions there and not with 19.16: 93 whose exception data is in the newer format
+What stopped the studied projects' functions there and not with 19.16: 93 whose exception data is in the newer format
 (`HANDLER_NOT_UNDERSTOOD`), 33 with a scalar square root (`OPERATION_FSQRT`), and 78 that call a function whose signature is
 not known.
+
+With those three read (D-080), in 18 min 31 s, against the run above:
+
+| 19.44 | before | after |
+|---|---:|---:|
+| studied projects, byte-matched | 49.2% of 2,489 | 52.6% |
+| with source | 89.6% | 97.7% |
+| bytes with source | 66.0% | 84.8% |
+| held-out projects, byte-matched | 48.5% of 839 | 48.6% |
+| with source | 87.4% | 88.7% |
+| bytes with source | 49.7% | 51.7% |
+
+261 functions went up a level and 4 down; of those at the same level, 59 came nearer and 12 went farther. Most of the
+byte matches are lua's (75 to 136 of 348), from the switch its table lookups have. In the two that were looked at of the 4
+that went down, all lua's, a parameter of `luaC_newobj` is now read as one byte where the source has four. On 19.16 the same
+engine gains 3 functions and loses none (26 min 37 s for all eleven projects, with every function analysed again).
+
+What stops the most functions there now: in the studied projects, 14 with a callee's signature not known, 11 that read a
+location nobody set, and 10 out of budget; in the held-out ones, 58 with a callee's signature not known.
 
 ### Two sets of projects
 

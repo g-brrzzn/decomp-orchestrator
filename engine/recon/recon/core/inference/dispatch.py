@@ -24,6 +24,7 @@ from recon.core.ir.build import substitute
 from recon.core.ir.model import Arg, Const, Fn, Op, Term
 
 MAX_CASES = 4096
+EARLIER = 4                                   # tests looked at, from the last one back, for the one that bounds an index
 THROUGH = frozenset({"add", "sub", "shl", "mul", "zext", "sext", "trunc", "and"})
 TESTS = frozenset({"eq", "ne", "ult", "ule", "slt", "sle", "or", "xor", "not"})
 
@@ -79,18 +80,23 @@ def _sources(d: dict, index: int) -> list[int]:
     return out
 
 
-def _guards(fn: Fn, at: int) -> list[tuple[int, Arg, bool]] | None:
-    """For each way into the block, the block it comes from, the condition last tested on it and how it came out; None when
-    one tests nothing."""
+def _guards(fn: Fn, at: int) -> list[tuple[int, list[tuple[Arg, bool]]]] | None:
+    """For each way into the block, the block it comes from, and the conditions tested on it with how each came out, the
+    last one first, back to where another way comes in; None when one tests nothing."""
     preds, out = fn.preds(), []
     for last in preds[at]:
         p, b = last, at
-        while fn.blocks[p].term.kind == "goto" and len(preds[p]) == 1:
+        tests: list[tuple[Arg, bool]] = []
+        while True:
+            t = fn.blocks[p].term
+            if t.kind == "branch":
+                tests.append((t.args[0], t.targets[0] == b))
+            if t.kind not in ("branch", "goto", "switch") or len(tests) == EARLIER or len(preds[p]) != 1:
+                break
             b, p = p, preds[p][0]
-        t = fn.blocks[p].term
-        if t.kind != "branch":
+        if not tests:
             return None
-        out.append((last, t.args[0], t.targets[0] == b))
+        out.append((last, tests))
     return out
 
 
@@ -153,7 +159,7 @@ def _switches(fn: Fn, constant: Callable[[int, int], "int | None"]) -> tuple[Fn,
         merged = {p.id: dict(p.args) for p in b.phis if p.region is None}
         tried = [(x, how) for how in (guards, None) for x in (*(_sources(d, index[0])[:-1] if index else ()), *index)]
         for x, how in tried:                             # by the guards; else by a mask of its own
-            ways = None if how is None else [(merged[x][p] if x in merged else None, c, t) for p, c, t in how]
+            ways = None if how is None else [(merged[x][p] if x in merged else None, tests) for p, tests in how]
             cases = _cases(fn, d, x, b.term.args[0], goes, ways, constant)
             if cases:
                 blocks[k] = replace(b, term=Term("switch", (x,), b.term.targets, (("cases", cases), ("guarded", bool(how))), b.term.mem, b.term.at))
@@ -230,7 +236,8 @@ def _bits(fn: Fn, d: dict, a: Arg) -> int:
 
 
 def _cases(fn: Fn, d: dict, x: int, to: Arg, goes: dict, ways, constant) -> tuple[tuple[int, int], ...] | None:
-    """`ways`: (what the index is merged from on this way or None, the guard's condition, how it came out) per way in."""
+    """`ways`: (what the index is merged from on this way or None, the conditions tested on it) per way in. The last test
+    that says anything of the index is its guard."""
     w = fn.width(x)
     o = d.get(x)
     most = _bits(fn, d, x) if not ways and isinstance(o, Op) and o.kind in ("and", "lshr") else MAX_CASES
@@ -240,15 +247,15 @@ def _cases(fn: Fn, d: dict, x: int, to: Arg, goes: dict, ways, constant) -> tupl
         if masked:
             return i <= most
         got = False
-        for arg, c, taken in ways or ():
+        for arg, tests in ways or ():
             # of a merged index, only what is passed in is known: the index itself is, in the test, that of the time before
             known = _undone(fn, d, x if arg is None else arg, i)
             if known is None:
                 continue                     # this way never brings that index
-            v = _value(fn, d, c, known, constant, True)
-            if v is None:
+            said = next((bool(v) == taken for c, taken in tests if (v := _value(fn, d, c, known, constant, True)) is not None), None)
+            if said is None:
                 return None
-            got = got or bool(v) == taken
+            got = got or said
         return got if ways else None
 
     top = 1 << w
