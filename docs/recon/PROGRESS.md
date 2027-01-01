@@ -15,12 +15,12 @@ orders of magnitude only. Since `7a2f884` the whole-program analysis is done onc
 
 What stops these functions decides the next step, so these numbers are the engine's best case.
 
-| | `b471e66`: upstream's engine, before this branch | `7d1b5f4` | times |
+| | `b471e66`: upstream's engine, before this branch | `2758947` | times |
 |---|---:|---:|---:|
-| byte-matched functions, of 1,986 | 436 (22.0%) | 1,091 (54.9%) | 2.5x |
-| bytes byte-matched, of 344,706 | 7,794 (2.3%) | 52,633 (15.3%) | 6.8x |
-| functions with source, of 1,986 | 680 (34.2%) | 1,952 (98.3%) | 2.9x |
-| bytes with source, of 344,706 | 19,947 (5.8%) | 303,306 (88.0%) | 15.2x |
+| byte-matched functions, of 1,986 | 436 (22.0%) | 1,097 (55.2%) | 2.5x |
+| bytes byte-matched, of 344,706 | 7,794 (2.3%) | 53,167 (15.4%) | 6.8x |
+| functions with source, of 1,986 | 680 (34.2%) | 1,954 (98.4%) | 2.9x |
+| bytes with source, of 344,706 | 19,947 (5.8%) | 304,202 (88.2%) | 15.3x |
 | functions byte-matched by the first and not by the last | | 0 | |
 
 ### Step by step
@@ -50,25 +50,26 @@ What stops these functions decides the next step, so these numbers are the engin
 | 2027-01-01 | `afc261b` | handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes | image | 1065 (+0), 53.6% | 0 | 98.2% | 87.9% | 22 of 829 | 0 of 1226 | 120 min |
 | 2027-01-01 | `001382d` | objects with destructors and calls that may not throw, written from what exceptions clean up | image | 1089 (+24), 54.8% | 0 | 98.2% | 87.9% | 22 of 825 | 0 of 1222 | 73 min |
 | 2027-01-01 | `7d1b5f4` | square roots, compact exception data and jumps into a switch, for a newer compiler | image | 1091 (+2), 54.9% | 0 | 98.3% | 88.0% | 22 of 826 | 0 of 1223 | 147 min |
+| 2027-01-01 | `2758947` | callees' signatures: fewer without one, and callers read without it | image | 1097 (+6), 55.2% | 0 | 98.4% | 88.2% | 22 of 828 | 0 of 1225 | 157 min |
 
 ### Latest
 
-Engine `7d1b5f4`, 2027-01-01: square roots, compact exception data and jumps into a switch, for a newer compiler. *Was*: at `b471e66`, 2026-12-09.
+Engine `2758947`, 2027-01-01: callees' signatures: fewer without one, and callers read without it. *Was*: at `b471e66`, 2026-12-09.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| zlib | 66 | 17, 25.8% (was 9.1%) | 98.5% (was 31.8%) | 95.6% | 0 of 0 | 0 of 0 | 13 min |
-| lua | 348 | 124, 35.6% (was 8.9%) | 97.7% (was 12.4%) | 77.8% | 0 of 0 | 0 of 0 | 32 min |
-| tinyxml2 | 387 | 261, 67.4% (was 19.9%) | 99.7% (was 24.0%) | 99.4% | 0 of 202 | 0 of 310 | 11 min |
-| box2d | 690 | 374, 54.2% (was 24.5%) | 98.1% (was 43.6%) | 87.0% | 6 of 282 | 0 of 526 | 73 min |
-| pugixml | 495 | 315, 63.6% (was 30.9%) | 97.8% (was 44.8%) | 92.7% | 16 of 342 | 0 of 387 | 18 min |
-| **all** | 1986 | 1091, 54.9% | 98.3% | 88.0% | 22 of 826 | 0 of 1223 | 147 min |
+| zlib | 66 | 17, 25.8% (was 9.1%) | 98.5% (was 31.8%) | 95.6% | 0 of 0 | 0 of 0 | 15 min |
+| lua | 348 | 130, 37.4% (was 8.9%) | 97.7% (was 12.4%) | 77.8% | 0 of 0 | 0 of 0 | 41 min |
+| tinyxml2 | 387 | 261, 67.4% (was 19.9%) | 99.7% (was 24.0%) | 99.4% | 0 of 202 | 0 of 310 | 10 min |
+| box2d | 690 | 374, 54.2% (was 24.5%) | 98.1% (was 43.6%) | 87.0% | 6 of 282 | 0 of 526 | 72 min |
+| pugixml | 495 | 315, 63.6% (was 30.9%) | 98.2% (was 44.8%) | 94.9% | 16 of 344 | 0 of 389 | 19 min |
+| **all** | 1986 | 1097, 55.2% | 98.4% | 88.2% | 22 of 828 | 0 of 1225 | 157 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
 | 1-32 | 669 | 94.9% | 99.7% |
-| 33-128 | 710 | 51.1% | 99.4% |
-| 129-512 | 477 | 18.9% | 97.7% |
+| 33-128 | 710 | 51.7% | 99.4% |
+| 129-512 | 477 | 19.3% | 98.1% |
 | 513+ | 130 | 2.3% | 86.9% |
 
 | no source because | functions |
@@ -76,26 +77,25 @@ Engine `7d1b5f4`, 2027-01-01: square roots, compact exception data and jumps int
 | `READS_A_LOCATION_NOBODY_SET` | 10 |
 | `BUDGET_EXHAUSTED` | 6 |
 | `VECTOR_VALUE` | 5 |
-| `CALLEE_SIGNATURE_UNKNOWN` | 3 |
 | `CONFLICTING_TYPES` | 2 |
 | `CONVERSION` | 2 |
 | `NOT_FOUND` | 2 |
+| `OPERATION_CAT` | 2 |
 | `STACK_ARGUMENTS` | 2 |
-| `OPERATION_CAT` | 1 |
 | `PARAMETER_IN_TWO_LOCATIONS` | 1 |
 
 | compiled, but this many instructions away | functions |
 |---|---:|
 | 1 | 33 |
-| 2-4 | 94 |
+| 2-4 | 89 |
 | 5-16 | 320 |
-| 17+ | 400 |
+| 17+ | 401 |
 
 ## Projects added later
 
 The engine is developed on these too, since 2027-01-01. They are counted apart, so that the table above stays of the same functions; the first row is from before any of them was looked at.
 
-| | `c3b1846`: before any of these was looked at | `7d1b5f4` | times |
+| | `c3b1846`: before any of these was looked at | `2758947` | times |
 |---|---:|---:|---:|
 | byte-matched functions, of 500 | 305 (61.0%) | 333 (66.6%) | 1.1x |
 | bytes byte-matched, of 37,801 | 4,992 (13.3%) | 6,136 (16.2%) | 1.2x |
@@ -112,16 +112,17 @@ The engine is developed on these too, since 2027-01-01. They are counted apart, 
 | 2027-01-01 | `afc261b` | handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes | image | 320 (+2), 64.0% | 0 | 98.4% | 86.9% | 9 of 247 | 0 of 327 | 10 min |
 | 2027-01-01 | `001382d` | objects with destructors and calls that may not throw, written from what exceptions clean up | image | 332 (+12), 66.4% | 0 | 98.4% | 86.9% | 9 of 247 | 1 of 327 | 8 min |
 | 2027-01-01 | `7d1b5f4` | square roots, compact exception data and jumps into a switch, for a newer compiler | image | 333 (+1), 66.6% | 0 | 98.6% | 87.0% | 9 of 247 | 1 of 327 | 15 min |
+| 2027-01-01 | `2758947` | callees' signatures: fewer without one, and callers read without it | image | 333 (+0), 66.6% | 0 | 98.6% | 87.0% | 9 of 247 | 1 of 327 | 16 min |
 
 ### Latest
 
-Engine `7d1b5f4`, 2027-01-01: square roots, compact exception data and jumps into a switch, for a newer compiler. *Was*: at `c3b1846`, 2027-01-01.
+Engine `2758947`, 2027-01-01: callees' signatures: fewer without one, and callers read without it. *Was*: at `c3b1846`, 2027-01-01.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | cjson | 100 | 49, 49.0% (was 43.0%) | 98.0% (was 91.0%) | 89.1% | 0 of 0 | 0 of 0 | 2 min |
-| yaml-cpp | 400 | 284, 71.0% (was 65.5%) | 98.8% (was 93.8%) | 86.1% | 9 of 247 | 1 of 327 | 12 min |
-| **all** | 500 | 333, 66.6% | 98.6% | 87.0% | 9 of 247 | 1 of 327 | 15 min |
+| yaml-cpp | 400 | 284, 71.0% (was 65.5%) | 98.8% (was 93.8%) | 86.1% | 9 of 247 | 1 of 327 | 14 min |
+| **all** | 500 | 333, 66.6% | 98.6% | 87.0% | 9 of 247 | 1 of 327 | 16 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
@@ -148,12 +149,12 @@ Engine `7d1b5f4`, 2027-01-01: square roots, compact exception data and jumps int
 
 Never looked at to decide a change: what to expect of an executable the engine has not seen. When a held-out function is studied to fix the engine, its project moves to the table above and another takes its place.
 
-| | `b471e66`: upstream's engine, before this branch | `7d1b5f4` | times |
+| | `b471e66`: upstream's engine, before this branch | `2758947` | times |
 |---|---:|---:|---:|
-| byte-matched functions, of 839 | 306 (36.5%) | 425 (50.7%) | 1.4x |
-| bytes byte-matched, of 124,457 | 3,168 (2.5%) | 8,844 (7.1%) | 2.8x |
-| functions with source, of 839 | 345 (41.1%) | 744 (88.7%) | 2.2x |
-| bytes with source, of 124,457 | 4,563 (3.7%) | 72,882 (58.6%) | 16.0x |
+| byte-matched functions, of 839 | 306 (36.5%) | 469 (55.9%) | 1.5x |
+| bytes byte-matched, of 124,457 | 3,168 (2.5%) | 12,232 (9.8%) | 3.9x |
+| functions with source, of 839 | 345 (41.1%) | 796 (94.9%) | 2.3x |
+| bytes with source, of 124,457 | 4,563 (3.7%) | 93,465 (75.1%) | 20.5x |
 | functions byte-matched by the first and not by the last | | 0 | |
 
 ### Step by step
@@ -175,42 +176,43 @@ Never looked at to decide a change: what to expect of an executable the engine h
 | 2027-01-01 | `afc261b` | handlers that clean up and throw again, written as try and catch; a two-byte constant as two bytes | image | 422 (+0), 50.3% | 0 | 88.7% | 58.6% | 9 of 255 | 1 of 339 | 24 min |
 | 2027-01-01 | `001382d` | objects with destructors and calls that may not throw, written from what exceptions clean up | image | 425 (+3), 50.7% | 0 | 88.7% | 58.6% | 9 of 255 | 1 of 339 | 23 min |
 | 2027-01-01 | `7d1b5f4` | square roots, compact exception data and jumps into a switch, for a newer compiler | image | 425 (+0), 50.7% | 0 | 88.7% | 58.6% | 9 of 255 | 1 of 339 | 36 min |
+| 2027-01-01 | `2758947` | callees' signatures: fewer without one, and callers read without it | image | 469 (+44), 55.9% | 0 | 94.9% | 75.1% | 10 of 259 | 1 of 343 | 64 min |
 
 ### Latest
 
-Engine `7d1b5f4`, 2027-01-01: square roots, compact exception data and jumps into a switch, for a newer compiler. *Was*: at `b471e66`, 2026-12-31.
+Engine `2758947`, 2027-01-01: callees' signatures: fewer without one, and callers read without it. *Was*: at `b471e66`, 2026-12-31.
 
 | project | functions | byte-matched | with source | bytes with source | results lost | parameters too many | worker time |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| zstd | 134 | 51, 38.1% (was 24.6%) | 78.4% (was 32.1%) | 50.3% | 0 of 0 | 0 of 0 | 3 min |
-| blake3 | 18 | 3, 16.7% (was 0.0%) | 55.6% (was 5.6%) | 59.8% | 0 of 0 | 0 of 0 | 5 min |
-| luau | 400 | 286, 71.5% (was 59.2%) | 97.8% (was 64.2%) | 74.0% | 9 of 255 | 1 of 339 | 19 min |
-| sqlite | 287 | 85, 29.6% (was 12.5%) | 82.9% (was 15.3%) | 53.7% | 0 of 0 | 0 of 0 | 9 min |
-| **all** | 839 | 425, 50.7% | 88.7% | 58.6% | 9 of 255 | 1 of 339 | 36 min |
+| zstd | 134 | 56, 41.8% (was 24.6%) | 92.5% (was 32.1%) | 88.0% | 0 of 0 | 0 of 0 | 8 min |
+| blake3 | 18 | 3, 16.7% (was 0.0%) | 61.1% (was 5.6%) | 60.0% | 0 of 0 | 0 of 0 | 10 min |
+| luau | 400 | 287, 71.8% (was 59.2%) | 98.8% (was 64.2%) | 82.7% | 10 of 259 | 1 of 343 | 21 min |
+| sqlite | 287 | 123, 42.9% (was 12.5%) | 92.7% (was 15.3%) | 72.1% | 0 of 0 | 0 of 0 | 25 min |
+| **all** | 839 | 469, 55.9% | 94.9% | 75.1% | 10 of 259 | 1 of 343 | 64 min |
 
 | size (bytes) | functions | byte-matched | with source |
 |---|---:|---:|---:|
-| 1-32 | 399 | 87.5% | 94.0% |
-| 33-128 | 244 | 28.3% | 93.4% |
-| 129-512 | 156 | 4.5% | 80.8% |
-| 513+ | 40 | 0.0% | 37.5% |
+| 1-32 | 399 | 91.0% | 97.0% |
+| 33-128 | 244 | 37.3% | 97.5% |
+| 129-512 | 156 | 9.6% | 92.9% |
+| 513+ | 40 | 0.0% | 65.0% |
 
 | no source because | functions |
 |---|---:|
-| `CALLEE_SIGNATURE_UNKNOWN` | 63 |
-| `BUDGET_EXHAUSTED` | 15 |
+| `READS_A_LOCATION_NOBODY_SET` | 9 |
+| `BUDGET_EXHAUSTED` | 6 |
+| `CALLEE_SIGNATURE_UNKNOWN` | 6 |
+| `STACK_ARGUMENTS` | 6 |
 | `INDIRECT_CALL` | 4 |
 | `OPERATION_CAT` | 4 |
 | `FLOAT_LITERAL` | 3 |
 | `NOT_EQUIVALENT` | 2 |
 | `CATCH_BLOCKS_NOT_REPRESENTED` | 1 |
 | `NOT_FOUND` | 1 |
-| `READS_A_LOCATION_NOBODY_SET` | 1 |
-| `VECTOR_VALUE` | 1 |
 
 | compiled, but this many instructions away | functions |
 |---|---:|
-| 1 | 12 |
-| 2-4 | 43 |
-| 5-16 | 119 |
-| 17+ | 144 |
+| 1 | 11 |
+| 2-4 | 42 |
+| 5-16 | 130 |
+| 17+ | 141 |
