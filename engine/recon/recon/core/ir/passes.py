@@ -251,6 +251,7 @@ def promote(fn: Fn, abi: Abi) -> Fn:
     sub: dict[int, Arg] = {}
     new_phis: dict[int, list[Phi]] = {}
     gone: dict[int, str] = {}
+    slots: dict[int, str] = {}
     dead_regions: set[str] = set()
     removed: set[int] = set()  # ids of operations
     for r in fn.regions:
@@ -297,13 +298,15 @@ def promote(fn: Fn, abi: Abi) -> Fn:
                 del types[o.defs[0]]
             for a in o.at:
                 gone[a] = ("save" if o.kind == "store" else "restore") if r.keeps else "folded"
+                if gone[a] == "save":
+                    slots[a] = str(r.lo)         # where the frame keeps it: no object of the function's reaches there
         dead_regions.add(r.name)
     if not dead_regions:
         return fn
     blocks = tuple(Block(b.id, b.start, (*b.phis, *new_phis.get(b.id, ())), tuple(o for o in b.ops if id(o) not in removed), b.term) for b in fn.blocks)
     fn = substitute(_with(fn, blocks=blocks, types=types), sub, set())
     for why in ("save", "restore", "folded"):
-        fn = record(fn, {a for a, w in gone.items() if w == why}, why)
+        fn = record(fn, {a for a, w in gone.items() if w == why}, why, slots if why == "save" else None)
     regions = [r for r in fn.regions if r.name not in dead_regions]
     return drop_dead(simplify_phis(thread_with(_drop_tokens(fn), regions, abi, fn.assumptions)), "dead")
 
@@ -327,19 +330,23 @@ def dead_stores(fn: Fn, abi: Abi) -> Fn:
     if not dead:
         return fn
     gone: dict[int, str] = {}
+    slots: dict[int, str] = {}
     blocks = []
     for b in fn.blocks:
         ops = []
         for o in b.ops:
             if o.kind == "store" and o.attr("region") in dead and not o.attr("atomic"):
+                r = fn.region(str(o.attr("region")))
                 for a in o.at:
-                    gone[a] = "save" if fn.region(str(o.attr("region"))).keeps else "dead"
+                    gone[a] = "save" if r.keeps else "dead"
+                    if r.keeps:
+                        slots[a] = str(r.lo)
             else:
                 ops.append(o)
         blocks.append(Block(b.id, b.start, b.phis, tuple(ops), b.term))
     fn = _with(fn, blocks=tuple(blocks))
     for why in ("save", "dead"):
-        fn = record(fn, {a for a, w in gone.items() if w == why}, why)
+        fn = record(fn, {a for a, w in gone.items() if w == why}, why, slots if why == "save" else None)
     regions = [r for r in fn.regions if r.name not in dead]
     return drop_dead(simplify_phis(thread_with(_drop_tokens(fn), regions, abi, fn.assumptions)), "dead")
 

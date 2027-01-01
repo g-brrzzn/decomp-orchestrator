@@ -96,6 +96,18 @@ def test_a_fifth_argument_written_before_a_branch_is_passed():
     assert ", 9)" in _made(program(f, kept=False), 0x3000)
 
 
+def test_an_object_stops_below_the_slot_of_a_saved_register():
+    """`push rbx; sub rsp, 40h; h(&buffer)` with the buffer at rsp+20h: 20h bytes of the frame are its own."""
+    from recon.core.synthesis import candidates as cd
+
+    h = Asm(0x6000)(T.load(R.RAX, mem(R.RCX)))(T.ret())
+    f = Asm(0x3000)(T.push(R.RBX))(T.sub_rsp(64))(T.mov_rr(R.RBX, R.RCX))(T.lea(R.RCX, mem(R.RSP, 32)))
+    f.branch(C.CALL_REL32_64, 0x6000)
+    f(T.mov_rr(R.RAX, R.RBX))(T.add_rsp(64))(T.pop(R.RBX))(T.ret())
+    low, _sig, _callees = cd.Generator(program(h, f, kept=False), BASE + 0x3000).lowered(cd.Choice())
+    assert [o.attr("size") for _b, o in low.ops() if o.kind == "frame"] == [32]
+
+
 def _site(f: Asm, **kw):
     from recon.core.inference.sites import indirect_signatures
     from recon.adapters.x64_msvc.abi import SOURCE

@@ -445,10 +445,10 @@ def drop_dead(fn: Fn, why: str) -> Fn:
     return record(out, gone, why)
 
 
-def record(fn: Fn, gone: set[int], why: str) -> Fn:
-    """Observe the instructions in `gone` that no operation stands for any more."""
+def record(fn: Fn, gone: set[int], why: str, detail: dict[int, str] | None = None) -> Fn:
+    """Observe the instructions in `gone` that no operation stands for any more, each with its `detail`."""
     have = {a for b in fn.blocks for o in (*b.ops, b.term) for a in o.at} | {o.rva for o in fn.observations}
-    new = tuple(sorted({*fn.observations, *(Observation(a, why) for a in gone - have)}))
+    new = tuple(sorted({*fn.observations, *(Observation(a, why, (detail or {}).get(a, "")) for a in gone - have)}))
     return replace(fn, observations=new)
 
 

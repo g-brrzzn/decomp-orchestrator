@@ -248,12 +248,15 @@ class _Frame:
 
 def _zone_end(fn: Fn, at: int, abi) -> int:
     """The first byte above `at` that is no local: a saved register, the return address, or the end of
-    the home slot or the stack argument there."""
+    the home slot or the stack argument there. A saved register's slot is where the passes left it a region, or noted it
+    (an observation, once they removed its accesses); one neither tells of bounds nothing."""
     first = abi.word + abi.home
     if at >= first:
         return at - (at - first) % abi.word + abi.word
     end = 0 if at < 0 else at - at % abi.word + abi.word     # a home slot holds one word
-    return min([end, *(r.lo for r in fn.regions if r.base == "frame" and r.keeps and r.lo > at)])
+    saved = [r.lo for r in fn.regions if r.base == "frame" and r.keeps]
+    saved += [int(o.detail) for o in fn.observations if o.kind == "save" and o.detail]
+    return min([end, *(x for x in saved if x > at)])
 
 
 def settle(fn: Fn, conv: Convention, abi, stack: tuple[Slot, ...]) -> Fn:
