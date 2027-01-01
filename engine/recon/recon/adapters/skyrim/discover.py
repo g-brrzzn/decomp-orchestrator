@@ -14,6 +14,7 @@ What this misses: code no unwind entry covers that is not a leaf, and leaves the
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 from pathlib import Path
@@ -98,13 +99,26 @@ def functions_of(pack: Pack) -> dict[int, int]:
                 break
             pack.size = found
         pack._starts, pack._leaves = None, {}
-        more = {to: n for to in gap_starts(pack, pack.size) if (n := pack.extent(to))}
+        more = _in_gaps(pack)
         if not more:
             break
         gaps |= set(more)
         pack.size = _without_overlaps(pack.size | more, gaps)
     pack._starts, pack._leaves = None, {}
     return dict(pack.size)
+
+
+def _in_gaps(pack: Pack) -> dict[int, int]:
+    """The leaves at the starts of code nothing found covers, and those that follow one another from there."""
+    out: dict[int, int] = {}
+    starts = sorted(pack.size)
+    for to in gap_starts(pack, pack.size):
+        following = starts[bisect.bisect_right(starts, to):][:1]
+        while to not in out and to not in following and pack.image.is_code(to) and (n := pack.extent(to)):
+            out[to] = n
+            step = _alignment(starts, to)
+            to = -(-(to + n) // step) * step
+    return out
 
 
 def _without_overlaps(size: dict[int, int], weak: set[int]) -> dict[int, int]:
@@ -156,6 +170,7 @@ def gap_starts(pack: Pack, size: dict[int, int]) -> list[int]:
     padding, in an executable section. A function nothing calls, exports or points at (dead code the linker kept) starts at
     one; the leaf rule decides whether one does."""
     out = []
+    starts = sorted(size)
     ends = sorted((r, r + n) for r, n in size.items())
     for s in pack.image.pe.sections:
         if not s.flags & SCN_MEM_EXECUTE:
@@ -168,14 +183,23 @@ def gap_starts(pack: Pack, size: dict[int, int]) -> list[int]:
         for k, b in enumerate(raw):
             # a start the linker would place: aligned, right after a function's end or padding. A 0xCC byte alone is no
             # proof of padding (it ends `movaps xmm1, xmm4`), so a start must also be where the linker aligns functions.
-            if inside[k] or b == 0xCC or (s.vaddr + k) % ALIGN:
+            if inside[k] or b == 0xCC or (s.vaddr + k) % CLOSE:
                 continue
-            if k == 0 or inside[k - 1] or raw[k - 1] == 0xCC:
+            if (k == 0 or inside[k - 1] or raw[k - 1] == 0xCC) and (s.vaddr + k) % _alignment(starts, s.vaddr + k) == 0:
                 out.append(s.vaddr + k)
     return out
 
 
-ALIGN = 16
+#: where functions start: at 16 bytes, or at 4 where the compiler was asked for small code
+ALIGN, CLOSE = 16, 4
+NEIGHBOURS = 4
+
+
+def _alignment(starts: list[int], at: int) -> int:
+    """How the functions around `at` are placed, by the nearest found on each side (one image holds both kinds, as its
+    objects were compiled): close together when any of them is."""
+    k = bisect.bisect_left(starts, at)
+    return CLOSE if any(r % ALIGN for r in starts[max(0, k - NEIGHBOURS):k + NEIGHBOURS]) else ALIGN
 
 
 def direct_targets(pack: Pack, rva: int, n: int) -> set[int]:

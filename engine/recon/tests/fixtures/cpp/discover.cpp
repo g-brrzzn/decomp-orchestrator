@@ -10,6 +10,10 @@ extern "C" int Mul(int a, int b) { return a * b; }
 
 extern "C" __declspec(noinline) int Unused(int a) { return a * 7 + 3; }
 
+// one after another, and nothing leads to any: more of them than the rounds the search makes
+#define GETTER(k) extern "C" __declspec(noinline) int Get##k(const int* p) { return p[k] + k; }
+GETTER(1) GETTER(2) GETTER(3) GETTER(4) GETTER(5) GETTER(6) GETTER(7) GETTER(8) GETTER(9) GETTER(10) GETTER(11) GETTER(12)
+
 extern "C" Op const g_ops[3] = {Add, Sub, Mul};
 
 extern "C" __declspec(noinline) int Leaf(int a) { return a ^ 0x55; }

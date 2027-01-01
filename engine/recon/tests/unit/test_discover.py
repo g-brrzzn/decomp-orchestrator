@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("iced_x86", reason="needs the private venv (engine/recon/scripts/setup-venv.sh)")
 
-from recon.adapters.skyrim.discover import _without_overlaps  # noqa: E402
+from recon.adapters.skyrim.discover import _alignment, _without_overlaps  # noqa: E402
 
 
 def test_a_start_inside_another_function_is_left_out_and_a_gap_gives_way():
@@ -19,13 +19,22 @@ def test_a_start_inside_another_function_is_left_out_and_a_gap_gives_way():
     assert _without_overlaps({0x100: 0x10, 0x110: 8}, {0x100}) == {0x100: 0x10, 0x110: 8}
 
 
-@pytest.fixture(scope="module")
-def image(toolchain, upstream_worktree, tmp_path_factory):
+def test_functions_are_placed_as_those_around_them_are():
+    """An image holds both kinds: its own functions at 16 bytes, say, and a library's close together."""
+    wide, close = [0x1000, 0x1020, 0x1040, 0x1070, 0x1090, 0x10A0], [0x2004, 0x2010, 0x2028, 0x2030]
+    assert _alignment(wide + close, 0x1010) == 16 and _alignment(wide + close, 0x2018) == 4
+    assert _alignment([], 0x1000) == 16
+
+
+@pytest.fixture(scope="module", params=["/O2", "/O1"])
+def image(request, toolchain, upstream_worktree, tmp_path_factory):
+    """Compiled for speed, its functions are 16 bytes apart; for size, 4."""
     sys.path[:0] = [str(upstream_worktree / "tools/verifier"), str(upstream_worktree / "tools")]
     import synth
 
     base = tmp_path_factory.mktemp("discover")
-    s = synth.build(toolchain.tool, toolchain.flags, base / "build", base / "pack", ("discover.cpp",), "discover.cpp")
+    flags = [request.param if f == "/O2" else f for f in toolchain.flags]
+    s = synth.build(toolchain.tool, flags, base / "build", base / "pack", ("discover.cpp",), "discover.cpp")
     return s, base
 
 
